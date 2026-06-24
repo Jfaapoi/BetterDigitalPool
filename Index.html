@@ -1,0 +1,2908 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  Trophy, 
+  Users, 
+  Settings, 
+  Play, 
+  ChevronRight, 
+  RotateCcw, 
+  Award, 
+  Layers, 
+  Grid, 
+  TrendingUp, 
+  Plus, 
+  Trash2, 
+  RefreshCw, 
+  CheckCircle,
+  HelpCircle,
+  Hash,
+  Activity,
+  AlertCircle,
+  ArrowRight,
+  ArrowLeftRight,
+  Sliders,
+  Calendar,
+  X,
+  PlusCircle,
+  Clock,
+  Pause,
+  FastForward,
+  ChevronLeft,
+  Volume2
+} from 'lucide-react';
+
+export default function App() {
+  // --- STATE MANAGEMENT ---
+  const [step, setStep] = useState('setup'); // setup, customise_sections, round_robin, qualifiers_setup, knockouts
+  const [maxStepReached, setMaxStepReached] = useState(0); // Tracks the furthest step the user has unlocked
+  const stepsOrder = ['setup', 'customise_sections', 'round_robin', 'qualifiers_setup', 'knockouts'];
+
+  // Custom alert/confirm modal state (Replacing browser alerts completely)
+  const [dialog, setDialog] = useState(null); // null or { message, type: 'alert' | 'confirm', onConfirm }
+
+  // Setup inputs
+  const [playerInput, setPlayerInput] = useState('');
+  const [players, setPlayers] = useState([
+    { id: '1', name: 'James Evans', seed: 1 },
+    { id: '2', name: 'Sarah Connor', seed: 2 },
+    { id: '3', name: 'Michael Biehn', seed: 3 },
+    { id: '4', name: 'Linda Hamilton', seed: 4 },
+    { id: '5', name: 'Robert Patrick', seed: 5 },
+    { id: '6', name: 'Arnold S.', seed: 6 },
+    { id: '7', name: 'Edward Furlong', seed: 7 },
+    { id: '8', name: 'Earl Boen', seed: 8 },
+    { id: '9', name: 'Joe Morton', seed: 9 },
+    { id: '10', name: 'Jenette Goldstein', seed: 10 },
+    { id: '11', name: 'Peter Silberman', seed: 11 },
+    { id: '12', name: 'Danny Cooksey', seed: 12 },
+  ]);
+  const [numSections, setNumSections] = useState(3);
+  const [tableCount, setTableCount] = useState(4);
+  const [pointsPerWin, setPointsPerWin] = useState(3); // typically 3 or 1
+  
+  // Independent Frame Formats for different phases
+  const [bestOfFramesSection, setBestOfFramesSection] = useState(5); // e.g. Best of 5 (first to 3) in Group play
+  const [bestOfFramesMain, setBestOfFramesMain] = useState(7);       // e.g. Best of 7 (first to 4) in Main bracket
+  const [bestOfFramesFlight, setBestOfFramesFlight] = useState(5);   // e.g. Best of 5 (first to 3) in Flight bracket
+
+  // Section assignments & active matches
+  const [sections, setSections] = useState([]); // Array of arrays of players
+  const [rrMatches, setRrMatches] = useState([]); // List of round robin matches
+  const [sectionByes, setSectionByes] = useState([]); // List of byes per section/round: [{ sectionIndex, roundNumber, player }]
+  
+  // Round-by-Round Play State
+  const [rrRound, setRrRound] = useState(1);
+  const [maxRrRounds, setMaxRrRounds] = useState(1);
+  const [timerDuration, setTimerDuration] = useState(30); // in minutes
+  const [timeLeft, setTimeLeft] = useState(1800); // in seconds
+  const [timerRunning, setTimerRunning] = useState(false);
+
+  // Standing Shootout overrides to resolve group stage ties
+  // Format: { [playerId]: priorityValue }
+  const [shootoutOverrides, setShootoutOverrides] = useState({});
+
+  // Strict Knockout Round Tracking (0 represents Round 1, 1 represents Quarter-Finals, etc.)
+  const [mainKoRound, setMainKoRound] = useState(0);
+  const [flightKoRound, setFlightKoRound] = useState(0);
+
+  // Knockout Shootouts Resolution State
+  // Format: { bracketType, roundIdx, matches: [...] }
+  const [knockoutShootouts, setKnockoutShootouts] = useState(null);
+
+  // Scoring Modal State
+  const [scoringModal, setScoringModal] = useState(null); // null or { tableNum, match, phase: 'rr' | 'ko', roundIdx, matchIdx, bracketType: 'main' | 'flight' }
+
+  // Qualification Configuration
+  const [qualifiersPerSection, setQualifiersPerSection] = useState(2);
+  const [wildcardCount, setWildcardCount] = useState(2);
+  const [flightQualifiersCount, setFlightQualifiersCount] = useState(4); // remaining go to Flight
+
+  // Knockout brackets
+  const [mainBracket, setMainBracket] = useState(null); // { rounds: [ [matches], [matches], ... ] }
+  const [flightBracket, setFlightBracket] = useState(null);
+  
+  // Navigation active tab in knockout screen
+  const [koTab, setKoTab] = useState('main'); // 'main' or 'flight' or 'standings'
+
+  // --- TIMER EFFECT ---
+  useEffect(() => {
+    let interval = null;
+    if (timerRunning && timeLeft > 0) {
+      interval = setInterval(() => {
+        setTimeLeft(prev => prev - 1);
+      }, 1000);
+    } else if (timeLeft === 0 && timerRunning) {
+      setTimerRunning(false);
+      triggerAlertDialog("Time is up for the current round!");
+    }
+    return () => clearInterval(interval);
+  }, [timerRunning, timeLeft]);
+
+  // --- CUSTOM DIALOGS TRIGGER ---
+  const triggerAlertDialog = (message) => {
+    setDialog({ message, type: 'alert' });
+  };
+
+  const triggerConfirmDialog = (message, onConfirm) => {
+    setDialog({ message, type: 'confirm', onConfirm });
+  };
+
+  // Helper to safely navigate steps while advancing the furthest reached step index
+  const advanceToStep = (newStep) => {
+    const newIdx = stepsOrder.indexOf(newStep);
+    if (newIdx > maxStepReached) {
+      setMaxStepReached(newIdx);
+    }
+    setStep(newStep);
+  };
+
+  // --- CORE HELPER FUNCTIONS ---
+
+  // Handle adding players
+  const handleAddPlayer = () => {
+    if (!playerInput.trim()) return;
+    const names = playerInput.split('\n').map(n => n.trim()).filter(Boolean);
+    const newPlayers = [...players];
+    names.forEach(name => {
+      newPlayers.push({
+        id: Math.random().toString(36).substr(2, 9),
+        name: name,
+        seed: newPlayers.length + 1
+      });
+    });
+    setPlayers(newPlayers);
+    setPlayerInput('');
+  };
+
+  const removePlayer = (id) => {
+    const filtered = players.filter(p => p.id !== id);
+    const updated = filtered.map((p, idx) => ({ ...p, seed: idx + 1 }));
+    setPlayers(updated);
+  };
+
+  const clearAllPlayers = () => {
+    setPlayers([]);
+  };
+
+  const handleSeedChange = (id, newSeed) => {
+    const seedNum = parseInt(newSeed) || 1;
+    const updated = players.map(p => {
+      if (p.id === id) {
+        return { ...p, seed: seedNum };
+      }
+      return p;
+    });
+    updated.sort((a, b) => a.seed - b.seed);
+    const cleaned = updated.map((p, idx) => ({ ...p, seed: idx + 1 }));
+    setPlayers(cleaned);
+  };
+
+  // Run the automatic snake distribution to prepare customizable sections
+  const distributePlayersIntoSections = () => {
+    if (players.length < 3) {
+      triggerAlertDialog("Please add at least 3 players to configure sections.");
+      return;
+    }
+    if (numSections < 1) return;
+
+    const sorted = [...players].sort((a, b) => a.seed - b.seed);
+    const newSections = Array.from({ length: numSections }, () => []);
+    
+    let forward = true;
+    let sectionIdx = 0;
+    
+    for (let i = 0; i < sorted.length; i++) {
+      newSections[sectionIdx].push(sorted[i]);
+      
+      if (forward) {
+        if (sectionIdx === numSections - 1) {
+          forward = false;
+        } else {
+          sectionIdx++;
+        }
+      } else {
+        if (sectionIdx === 0) {
+          forward = true;
+        } else {
+          sectionIdx--;
+        }
+      }
+    }
+
+    setSections(newSections);
+    advanceToStep('customise_sections');
+  };
+
+  // Move player from one section to another manually
+  const handleMovePlayerSection = (playerId, fromSectionIdx, toSectionIdx) => {
+    if (fromSectionIdx === toSectionIdx) return;
+    
+    const updatedSections = [...sections];
+    const playerToMove = updatedSections[fromSectionIdx].find(p => p.id === playerId);
+    if (!playerToMove) return;
+
+    updatedSections[fromSectionIdx] = updatedSections[fromSectionIdx].filter(p => p.id !== playerId);
+    updatedSections[toSectionIdx].push(playerToMove);
+    updatedSections[toSectionIdx].sort((a, b) => a.seed - b.seed);
+
+    setSections(updatedSections);
+  };
+
+  // Generate Round Robin Schedule based on requested order:
+  // "Top seed plays lowest seed first and so on until top seed plays 2nd seed last"
+  const buildCustomRoundRobin = (sectionPlayers, sectionIndex, calculatedByes) => {
+    const sortedPlayers = [...sectionPlayers].sort((a, b) => a.seed - b.seed);
+    const n = sortedPlayers.length;
+    if (n < 2) return [];
+
+    const tempPlayers = [...sortedPlayers];
+    
+    // If odd number of players, add a dummy/bye player
+    const hasBye = n % 2 !== 0;
+    if (hasBye) {
+      tempPlayers.push({ id: 'BYE', name: 'BYE', seed: 999 });
+    }
+
+    const numPlayers = tempPlayers.length;
+    const roundsCount = numPlayers - 1;
+
+    // Standard Berger / Round-Robin rotation algorithm
+    let rounds = [];
+    for (let r = 0; r < roundsCount; r++) {
+      let roundPairings = [];
+      let byePlayerThisRound = null;
+
+      for (let i = 0; i < numPlayers / 2; i++) {
+        const home = tempPlayers[i];
+        const away = tempPlayers[numPlayers - 1 - i];
+        
+        if (home.id === 'BYE') {
+          byePlayerThisRound = away;
+        } else if (away.id === 'BYE') {
+          byePlayerThisRound = home;
+        } else {
+          roundPairings.push({ home, away });
+        }
+      }
+
+      if (byePlayerThisRound) {
+        calculatedByes.push({
+          sectionIndex,
+          roundNumber: r + 1,
+          player: byePlayerThisRound
+        });
+      }
+
+      rounds.push({ roundNumber: r + 1, pairings: roundPairings });
+      tempPlayers.splice(1, 0, tempPlayers.pop());
+    }
+
+    // Now, restructure the matches so they fit the specific progression:
+    // Top Seed plays lowest seed first, progressing up to playing the 2nd seed last.
+    const allSectionMatches = [];
+    rounds.forEach(roundObj => {
+      roundObj.pairings.forEach(match => {
+        allSectionMatches.push({
+          id: `match_${sectionIndex}_${Math.random().toString(36).substr(2, 5)}`,
+          sectionIndex,
+          roundNumber: roundObj.roundNumber,
+          player1: match.home,
+          player2: match.away,
+          p1Score: null,
+          p2Score: null,
+          status: 'pending', // pending, active, completed
+          table: null
+        });
+      });
+    });
+
+    // Sort strategy: For any match, determine top seed vs bottom seed
+    allSectionMatches.forEach(m => {
+      const s1 = m.player1.seed;
+      const s2 = m.player2.seed;
+      const top = Math.min(s1, s2);
+      const bottom = Math.max(s1, s2);
+      
+      if (top === sortedPlayers[0].seed) {
+        // Top seed is playing. We want lowest seed (highest seed number) first.
+        m.priority = -bottom;
+      } else {
+        // Other matches: place them in a balanced way, keeping top-tier clashes for the end
+        m.priority = -(s1 + s2) / 2;
+      }
+    });
+
+    // Sort matches by priority ascending (most negative first) WITHIN each round
+    allSectionMatches.sort((a, b) => {
+      if (a.roundNumber !== b.roundNumber) {
+        return a.roundNumber - b.roundNumber;
+      }
+      return a.priority - b.priority;
+    });
+
+    // Re-assign play orders chronologically
+    allSectionMatches.forEach((m, idx) => {
+      m.playOrder = idx + 1;
+    });
+
+    return allSectionMatches;
+  };
+
+  // Lock the sections and build schedules
+  const confirmSectionsAndStart = () => {
+    const emptySectionIdx = sections.findIndex(sec => sec.length < 2);
+    if (emptySectionIdx !== -1) {
+      triggerAlertDialog(`Section ${emptySectionIdx + 1} must contain at least 2 players to play a Round Robin.`);
+      return;
+    }
+
+    // Build schedules for all custom sections
+    let allMatches = [];
+    let calculatedByes = [];
+
+    sections.forEach((secPlayers, idx) => {
+      const secMatches = buildCustomRoundRobin(secPlayers, idx, calculatedByes);
+      allMatches = [...allMatches, ...secMatches];
+    });
+
+    // Calculate maximum rounds
+    let maxRounds = 0;
+    sections.forEach(secPlayers => {
+      const n = secPlayers.length;
+      const roundsCount = (n % 2 === 0) ? (n - 1) : n;
+      if (roundsCount > maxRounds) maxRounds = roundsCount;
+    });
+
+    setSectionByes(calculatedByes);
+    setRrMatches(allMatches);
+    setMaxRrRounds(maxRounds);
+    setRrRound(1);
+    setTimeLeft(timerDuration * 60);
+    setTimerRunning(false);
+    setShootoutOverrides({}); // Reset overrides on start
+    advanceToStep('round_robin');
+    
+    // Auto-assign first batch of matches to tables (Filtering to Round 1)
+    autoAssignTablesForRound(allMatches, 1, tableCount);
+  };
+
+  // Randomly assign available tables to pending matches of the CURRENT ACTIVE ROUND
+  const autoAssignTablesForRound = (currentMatches, targetRound, totalTables) => {
+    const updated = [...currentMatches];
+    
+    // Find occupied tables
+    const occupiedTables = new Set();
+    const busyPlayers = new Set();
+
+    updated.forEach(m => {
+      if (m.status === 'active') {
+        if (m.table) occupiedTables.add(m.table);
+        busyPlayers.add(m.player1.id);
+        busyPlayers.add(m.player2.id);
+      }
+    });
+
+    // Find free tables
+    const freeTables = [];
+    for (let t = 1; t <= totalTables; t++) {
+      if (!occupiedTables.has(t)) {
+        freeTables.push(t);
+      }
+    }
+
+    // Shuffle the free tables to guarantee random assignment
+    const shuffledFreeTables = [...freeTables].sort(() => Math.random() - 0.5);
+
+    if (shuffledFreeTables.length === 0) return;
+
+    // Look for pending matches IN THE TARGET ROUND where both players are free
+    let tableIdx = 0;
+    for (let i = 0; i < updated.length; i++) {
+      if (tableIdx >= shuffledFreeTables.length) break;
+
+      const match = updated[i];
+      if (match.status === 'pending' && match.roundNumber === targetRound) {
+        const p1Id = match.player1.id;
+        const p2Id = match.player2.id;
+
+        if (!busyPlayers.has(p1Id) && !busyPlayers.has(p2Id)) {
+          match.status = 'active';
+          match.table = shuffledFreeTables[tableIdx];
+          busyPlayers.add(p1Id);
+          busyPlayers.add(p2Id);
+          tableIdx++;
+        }
+      }
+    }
+
+    setRrMatches(updated);
+  };
+
+  // Transition to the next Round Robin round or finish round robin
+  const handleNextRound = () => {
+    if (rrRound === maxRrRounds) {
+      // Check for uncompleted matches in the entire round robin phase
+      const totalUncompleted = rrMatches.some(m => m.status !== 'completed');
+      const goToAdvancement = () => {
+        setTimerRunning(false);
+        advanceToStep('qualifiers_setup');
+      };
+
+      if (totalUncompleted) {
+        triggerConfirmDialog(
+          "There are still uncompleted matches in the Round Robin phase. Do you want to finish section play and proceed to the post-section setup anyway?",
+          goToAdvancement
+        );
+      } else {
+        goToAdvancement();
+      }
+      return;
+    }
+
+    // Check if there are any uncompleted matches in the current round
+    const currentRoundUncompleted = rrMatches.some(m => m.roundNumber === rrRound && m.status !== 'completed');
+
+    const advance = () => {
+      const nextRoundNum = rrRound + 1;
+      setRrRound(nextRoundNum);
+      setTimeLeft(timerDuration * 60);
+      setTimerRunning(false);
+      
+      // Auto assign next round matches to free tables
+      autoAssignTablesForRound(rrMatches, nextRoundNum, tableCount);
+    };
+
+    if (currentRoundUncompleted) {
+      triggerConfirmDialog(
+        `There are still uncompleted matches in Round ${rrRound}. Moving to Round ${rrRound + 1} will leave these matches pending. Do you want to continue?`,
+        advance
+      );
+    } else {
+      advance();
+    }
+  };
+
+  // Go back to the previous round
+  const handlePrevRound = () => {
+    if (rrRound > 1) {
+      setRrRound(prev => prev - 1);
+    }
+  };
+
+  // Reset current round timer
+  const handleResetTimer = () => {
+    setTimeLeft(timerDuration * 60);
+    setTimerRunning(false);
+  };
+
+  // Adjust timer duration in real-time
+  const handleTimerDurationChange = (minutes) => {
+    const mins = Math.max(1, parseInt(minutes) || 1);
+    setTimerDuration(mins);
+    if (!timerRunning) {
+      setTimeLeft(mins * 60);
+    }
+  };
+
+  // Submit scores for a Round Robin match (No shootout tie constraints here)
+  const submitRrScore = (matchId, p1Score, p2Score) => {
+    const s1 = parseInt(p1Score);
+    const s2 = parseInt(p2Score);
+
+    if (isNaN(s1) || isNaN(s2)) return;
+
+    const updated = rrMatches.map(m => {
+      if (m.id === matchId) {
+        return {
+          ...m,
+          p1Score: s1,
+          p2Score: s2,
+          status: 'completed',
+          table: null // Free the table
+        };
+      }
+      return m;
+    });
+
+    setRrMatches(updated);
+    setScoringModal(null);
+    
+    // Auto-assign new matches of the current round to the newly freed table
+    autoAssignTablesForRound(updated, rrRound, tableCount);
+  };
+
+  // Reset a completed match back to pending
+  const resetRrMatch = (matchId) => {
+    const updated = rrMatches.map(m => {
+      if (m.id === matchId) {
+        return {
+          ...m,
+          p1Score: null,
+          p2Score: null,
+          status: 'pending',
+          table: null
+        };
+      }
+      return m;
+    });
+    setRrMatches(updated);
+    autoAssignTablesForRound(updated, rrRound, tableCount);
+  };
+
+  // Force-assign a specific table manually
+  const manuallyAssignTable = (matchId, tableNum) => {
+    const updated = rrMatches.map(m => {
+      if (m.id === matchId) {
+        return {
+          ...m,
+          status: 'active',
+          table: parseInt(tableNum)
+        };
+      }
+      if (m.table === parseInt(tableNum) && m.id !== matchId) {
+        return { ...m, table: null, status: 'pending' };
+      }
+      return m;
+    });
+    setRrMatches(updated);
+  };
+
+  // --- CALCULATE STANDINGS (WITH SHOOTOUT OVERRIDES) ---
+  const calculateSectionStandings = (sectionIdx) => {
+    const sectionPlayers = sections[sectionIdx] || [];
+    const stats = {};
+
+    sectionPlayers.forEach(p => {
+      stats[p.id] = {
+        player: p,
+        wins: 0,
+        losses: 0,
+        framesWon: 0,
+        framesLost: 0,
+        diff: 0,
+        points: 0,
+        played: 0
+      };
+    });
+
+    const sectionMatches = rrMatches.filter(m => m.sectionIndex === sectionIdx && m.status === 'completed');
+
+    sectionMatches.forEach(m => {
+      const p1 = stats[m.player1.id];
+      const p2 = stats[m.player2.id];
+
+      if (p1 && p2) {
+        p1.played += 1;
+        p2.played += 1;
+        p1.framesWon += m.p1Score;
+        p1.framesLost += m.p2Score;
+        p2.framesWon += m.p2Score;
+        p2.framesLost += m.p1Score;
+
+        if (m.p1Score > m.p2Score) {
+          p1.wins += 1;
+          p1.points += pointsPerWin;
+          p2.losses += 1;
+        } else if (m.p2Score > m.p1Score) {
+          p2.wins += 1;
+          p2.points += pointsPerWin;
+          p1.losses += 1;
+        } else {
+          p1.points += 1;
+          p2.points += 1;
+        }
+      }
+    });
+
+    Object.keys(stats).forEach(id => {
+      stats[id].diff = stats[id].framesWon - stats[id].framesLost;
+    });
+
+    const standings = Object.values(stats);
+    
+    standings.sort((a, b) => {
+      if (b.wins !== a.wins) {
+        return b.wins - a.wins;
+      }
+      if (b.framesWon !== a.framesWon) {
+        return b.framesWon - a.framesWon;
+      }
+      if (b.diff !== a.diff) {
+        return b.diff - a.diff;
+      }
+      const bOverride = shootoutOverrides[b.player.id] || 0;
+      const aOverride = shootoutOverrides[a.player.id] || 0;
+      return bOverride - aOverride;
+    });
+
+    return standings;
+  };
+
+  const getAllStandings = () => {
+    return sections.map((_, idx) => calculateSectionStandings(idx));
+  };
+
+  const getBracketsDistribution = () => {
+    const allSecStandings = getAllStandings();
+    
+    let directQualifiers = [];
+    let potentialWildcards = [];
+    
+    allSecStandings.forEach((sectionList) => {
+      const direct = sectionList.slice(0, qualifiersPerSection);
+      directQualifiers.push(...direct);
+
+      const remaining = sectionList.slice(qualifiersPerSection);
+      potentialWildcards.push(...remaining);
+    });
+
+    // Sort potential wildcards globally
+    potentialWildcards.sort((a, b) => {
+      if (b.wins !== a.wins) return b.wins - a.wins;
+      if (b.framesWon !== a.framesWon) return b.framesWon - a.framesWon;
+      if (b.diff !== a.diff) return b.diff - a.diff;
+      
+      const bOverride = shootoutOverrides[b.player.id] || 0;
+      const aOverride = shootoutOverrides[a.player.id] || 0;
+      return bOverride - aOverride;
+    });
+
+    const wildcards = potentialWildcards.slice(0, wildcardCount);
+    const mainDrawPlayers = [...directQualifiers, ...wildcards].map(entry => entry.player);
+
+    const flightPool = potentialWildcards.slice(wildcardCount);
+    const flightDrawPlayers = flightPool.slice(0, flightQualifiersCount).map(entry => entry.player);
+
+    return {
+      mainDrawPlayers,
+      flightDrawPlayers,
+      allDirectQualifiers: directQualifiers.map(e => e.player),
+      allWildcards: wildcards.map(e => e.player),
+      allFlightPlayers: flightDrawPlayers
+    };
+  };
+
+  // --- AUTOMATIC BOUNDARY TIE-BREAK RESOLUTION FINDER ---
+  // Identifies if players on qualification lines have exact tie status
+  const findBoundaryTies = () => {
+    const allSecStandings = getAllStandings();
+    const tiesFound = [];
+
+    // 1. Scan each section's direct qualification boundary
+    allSecStandings.forEach((sectionList, sIdx) => {
+      const cutoffIdx = qualifiersPerSection - 1;
+      if (sectionList.length > cutoffIdx + 1) {
+        const borderPlayer = sectionList[cutoffIdx];
+        const nextPlayer = sectionList[cutoffIdx + 1];
+
+        // If stats are identical, we have a border tie!
+        if (
+          borderPlayer.wins === nextPlayer.wins &&
+          borderPlayer.framesWon === nextPlayer.framesWon &&
+          borderPlayer.diff === nextPlayer.diff &&
+          (shootoutOverrides[borderPlayer.player.id] || 0) === 0 &&
+          (shootoutOverrides[nextPlayer.player.id] || 0) === 0
+        ) {
+          tiesFound.push({
+            type: 'Direct qualification cutoff (Section ' + (sIdx + 1) + ')',
+            players: [borderPlayer.player, nextPlayer.player]
+          });
+        }
+      }
+    });
+
+    // 2. Scan overall potential wildcards list boundary
+    let directQualifiersIds = new Set();
+    allSecStandings.forEach((sectionList) => {
+      sectionList.slice(0, qualifiersPerSection).forEach(entry => {
+        directQualifiersIds.add(entry.player.id);
+      });
+    });
+
+    // Flat list of remaining players across all groups
+    const potentialWildcards = [];
+    allSecStandings.forEach((sectionList) => {
+      sectionList.slice(qualifiersPerSection).forEach(entry => {
+        potentialWildcards.push(entry);
+      });
+    });
+
+    // Sort globally
+    potentialWildcards.sort((a, b) => {
+      if (b.wins !== a.wins) return b.wins - a.wins;
+      if (b.framesWon !== a.framesWon) return b.framesWon - a.framesWon;
+      return b.diff - a.diff;
+    });
+
+    const wildcardCutoff = wildcardCount - 1;
+    if (wildcardCount > 0 && potentialWildcards.length > wildcardCutoff + 1) {
+      const borderWildcard = potentialWildcards[wildcardCutoff];
+      const nextWildcard = potentialWildcards[wildcardCutoff + 1];
+
+      if (
+        borderWildcard.wins === nextWildcard.wins &&
+        borderWildcard.framesWon === nextWildcard.framesWon &&
+        borderWildcard.diff === nextWildcard.diff &&
+        (shootoutOverrides[borderWildcard.player.id] || 0) === 0 &&
+        (shootoutOverrides[nextWildcard.player.id] || 0) === 0
+      ) {
+        tiesFound.push({
+          type: 'Wildcard spots cutoff',
+          players: [borderWildcard.player, nextWildcard.player]
+        });
+      }
+    }
+
+    return tiesFound;
+  };
+
+  const resolveShootoutWinner = (winnerId, loserId) => {
+    setShootoutOverrides(prev => ({
+      ...prev,
+      [winnerId]: 1,
+      [loserId]: -1
+    }));
+  };
+
+  // --- BRACKET GENERATION (Single Elimination) ---
+  const generatePowerOfTwoBracket = (playersList, bracketName) => {
+    const count = playersList.length;
+    if (count === 0) return null;
+
+    let bracketSize = 2;
+    while (bracketSize < count) {
+      bracketSize *= 2;
+    }
+
+    const round1Matches = [];
+    const numMatches = bracketSize / 2;
+
+    const bracketOrder = getBracketSeedingOrder(bracketSize);
+
+    for (let i = 0; i < numMatches; i++) {
+      const p1Index = bracketOrder[i * 2] - 1;
+      const p2Index = bracketOrder[i * 2 + 1] - 1;
+
+      const p1 = p1Index < count ? playersList[p1Index] : null;
+      const p2 = p2Index < count ? playersList[p2Index] : null;
+
+      let status = 'pending';
+      let p1Score = null;
+      let p2Score = null;
+      
+      if (p1 && !p2) {
+        status = 'completed';
+        p1Score = 1;
+        p2Score = 0;
+      } else if (!p1 && p2) {
+        status = 'completed';
+        p1Score = 0;
+        p2Score = 1;
+      } else if (!p1 && !p2) {
+        status = 'completed';
+        p1Score = 0;
+        p2Score = 0;
+      }
+
+      round1Matches.push({
+        id: `${bracketName}_R1_M${i + 1}`,
+        player1: p1,
+        player2: p2,
+        p1Score: p1Score,
+        p2Score: p2Score,
+        status: status,
+        table: null,
+        winnerId: (status === 'completed') ? (p1 ? p1.id : p2?.id) : null,
+        shootoutWinnerId: null
+      });
+    }
+
+    const rounds = [round1Matches];
+
+    let currentRoundMatches = numMatches;
+    let roundNum = 2;
+    while (currentRoundMatches > 1) {
+      currentRoundMatches /= 2;
+      const nextRound = [];
+      for (let i = 0; i < currentRoundMatches; i++) {
+        nextRound.push({
+          id: `${bracketName}_R${roundNum}_M${i + 1}`,
+          player1: null,
+          player2: null,
+          p1Score: null,
+          p2Score: null,
+          status: 'pending',
+          table: null,
+          winnerId: null,
+          shootoutWinnerId: null
+        });
+      }
+      rounds.push(nextRound);
+      roundNum++;
+    }
+
+    propagateWinners(rounds, 0);
+
+    return {
+      name: bracketName,
+      rounds: rounds
+    };
+  };
+
+  const getBracketSeedingOrder = (n) => {
+    let order = [1, 2];
+    while (order.length < n) {
+      const nextOrder = [];
+      const target = order.length * 2 + 1;
+      for (let i = 0; i < order.length; i++) {
+        nextOrder.push(order[i]);
+        nextOrder.push(target - order[i]);
+      }
+      order = nextOrder;
+    }
+    return order;
+  };
+
+  const propagateWinners = (rounds, roundIdx) => {
+    if (roundIdx >= rounds.length - 1) return;
+
+    const currentRound = rounds[roundIdx];
+    const nextRound = [...rounds[roundIdx + 1]];
+
+    currentRound.forEach((m, idx) => {
+      const nextMatchIdx = Math.floor(idx / 2);
+      const isPlayer1Slot = idx % 2 === 0;
+
+      const winner = m.winnerId ? (m.player1?.id === m.winnerId ? m.player1 : m.player2) : null;
+
+      if (isPlayer1Slot) {
+        nextRound[nextMatchIdx].player1 = winner;
+      } else {
+        nextRound[nextMatchIdx].player2 = winner;
+      }
+    });
+
+    propagateWinners(rounds, roundIdx + 1);
+  };
+
+  const submitKoScore = (bracketType, roundIdx, matchIdx, p1Score, p2Score, shootoutWinnerId = null) => {
+    const s1 = parseInt(p1Score);
+    const s2 = parseInt(p2Score);
+    if (isNaN(s1) || isNaN(s2)) return;
+
+    const bracket = bracketType === 'main' ? { ...mainBracket } : { ...flightBracket };
+    const match = bracket.rounds[roundIdx][matchIdx];
+
+    if (!match.player1 || !match.player2) return;
+
+    match.p1Score = s1;
+    match.p2Score = s2;
+    match.status = 'completed';
+    match.shootoutWinnerId = shootoutWinnerId;
+
+    if (shootoutWinnerId) {
+      match.winnerId = shootoutWinnerId;
+    } else {
+      match.winnerId = s1 > s2 ? match.player1.id : match.player2.id;
+    }
+    match.table = null;
+
+    propagateWinners(bracket.rounds, roundIdx);
+
+    if (bracketType === 'main') {
+      setMainBracket({ ...bracket });
+    } else {
+      setFlightBracket({ ...bracket });
+    }
+
+    setScoringModal(null);
+    autoAssignKoTables();
+  };
+
+  const resetKoMatch = (bracketType, roundIdx, matchIdx) => {
+    const bracket = bracketType === 'main' ? { ...mainBracket } : { ...flightBracket };
+    const match = bracket.rounds[roundIdx][matchIdx];
+
+    match.p1Score = null;
+    match.p2Score = null;
+    match.status = 'pending';
+    match.winnerId = null;
+    match.shootoutWinnerId = null;
+    match.table = null;
+
+    clearDownstreamSlots(bracket.rounds, roundIdx, matchIdx);
+
+    if (bracketType === 'main') {
+      setMainBracket({ ...bracket });
+    } else {
+      setFlightBracket({ ...bracket });
+    }
+
+    autoAssignKoTables();
+  };
+
+  const clearDownstreamSlots = (rounds, startRoundIdx, startMatchIdx) => {
+    let currRound = startRoundIdx;
+    let currMatch = startMatchIdx;
+
+    while (currRound < rounds.length - 1) {
+      const nextRoundIdx = currRound + 1;
+      const nextMatchIdx = Math.floor(currMatch / 2);
+      const isP1 = currMatch % 2 === 0;
+
+      const targetMatch = rounds[nextRoundIdx][nextMatchIdx];
+      if (isP1) {
+        targetMatch.player1 = null;
+      } else {
+        targetMatch.player2 = null;
+      }
+      targetMatch.p1Score = null;
+      targetMatch.p2Score = null;
+      targetMatch.status = 'pending';
+      targetMatch.winnerId = null;
+      targetMatch.shootoutWinnerId = null;
+      targetMatch.table = null;
+
+      currRound = nextRoundIdx;
+      currMatch = nextMatchIdx;
+    }
+  };
+
+  // STRICT ROUND BY ROUND KNOCKOUT TABLE ASSIGNMENT:
+  const autoAssignKoTables = () => {
+    const occupiedTables = new Set();
+    const busyPlayers = new Set();
+
+    const collectBusy = (bracket) => {
+      if (!bracket) return;
+      bracket.rounds.forEach(round => {
+        round.forEach(m => {
+          if (m.status === 'active') {
+            if (m.table) occupiedTables.add(m.table);
+            if (m.player1) busyPlayers.add(m.player1.id);
+            if (m.player2) busyPlayers.add(m.player2.id);
+          }
+        });
+      });
+    };
+
+    collectBusy(mainBracket);
+    collectBusy(flightBracket);
+
+    const freeTables = [];
+    for (let t = 1; t <= tableCount; t++) {
+      if (!occupiedTables.has(t)) {
+        freeTables.push(t);
+      }
+    }
+    freeTables.sort((a, b) => a - b); 
+
+    if (freeTables.length === 0) return;
+
+    const mainPlayable = [];
+    if (mainBracket && mainBracket.rounds[mainKoRound]) {
+      mainBracket.rounds[mainKoRound].forEach((m, mIdx) => {
+        if (m.status === 'pending' && m.player1 && m.player2) {
+          mainPlayable.push({ m, rIdx: mainKoRound, mIdx, bracketType: 'main' });
+        }
+      });
+    }
+
+    const flightPlayable = [];
+    if (flightBracket && flightBracket.rounds[flightKoRound]) {
+      flightBracket.rounds[flightKoRound].forEach((m, mIdx) => {
+        if (m.status === 'pending' && m.player1 && m.player2) {
+          flightPlayable.push({ m, rIdx: flightKoRound, mIdx, bracketType: 'flight' });
+        }
+      });
+    }
+
+    const shuffledMainPlayable = [...mainPlayable].sort(() => Math.random() - 0.5);
+    const shuffledFlightPlayable = [...flightPlayable].sort(() => Math.random() - 0.5);
+
+    let tableIdx = 0;
+    let mainBracketChanged = false;
+    let flightBracketChanged = false;
+
+    const tempMainBracket = mainBracket ? JSON.parse(JSON.stringify(mainBracket)) : null;
+    const tempFlightBracket = flightBracket ? JSON.parse(JSON.stringify(flightBracket)) : null;
+
+    // 1. Prioritise Main Championship Draw on the lowest available table numbers first
+    for (const item of shuffledMainPlayable) {
+      if (tableIdx >= freeTables.length) break;
+
+      const { rIdx, mIdx } = item;
+      const match = tempMainBracket.rounds[rIdx][mIdx];
+      const p1Id = match.player1.id;
+      const p2Id = match.player2.id;
+
+      if (!busyPlayers.has(p1Id) && !busyPlayers.has(p2Id)) {
+        match.status = 'active';
+        match.table = freeTables[tableIdx];
+        
+        busyPlayers.add(p1Id);
+        busyPlayers.add(p2Id);
+        tableIdx++;
+        mainBracketChanged = true;
+      }
+    }
+
+    // 2. Assign Flight Cup matches to any remaining higher-numbered free tables
+    for (const item of shuffledFlightPlayable) {
+      if (tableIdx >= freeTables.length) break;
+
+      const { rIdx, mIdx } = item;
+      const match = tempFlightBracket.rounds[rIdx][mIdx];
+      const p1Id = match.player1.id;
+      const p2Id = match.player2.id;
+
+      if (!busyPlayers.has(p1Id) && !busyPlayers.has(p2Id)) {
+        match.status = 'active';
+        match.table = freeTables[tableIdx];
+        
+        busyPlayers.add(p1Id);
+        busyPlayers.add(p2Id);
+        tableIdx++;
+        flightBracketChanged = true;
+      }
+    }
+
+    if (mainBracketChanged && tempMainBracket) {
+      setMainBracket(tempMainBracket);
+    }
+    if (flightBracketChanged && tempFlightBracket) {
+      setFlightBracket(tempFlightBracket);
+    }
+  };
+
+  const manuallyAssignKoTable = (bracketType, roundIdx, matchIdx, tableNum) => {
+    const bracket = bracketType === 'main' ? { ...mainBracket } : { ...flightBracket };
+    
+    const clearTableFromAll = (b) => {
+      if (!b) return null;
+      const cleanRounds = b.rounds.map(round => {
+        return round.map(m => {
+          if (m.table === parseInt(tableNum)) {
+            return { ...m, table: null, status: 'pending' };
+          }
+          return m;
+        });
+      });
+      return { ...b, rounds: cleanRounds };
+    };
+
+    const updatedMain = clearTableFromAll(mainBracket);
+    const updatedFlight = clearTableFromAll(flightBracket);
+
+    setMainBracket(updatedMain);
+    setFlightBracket(updatedFlight);
+
+    const targetBracket = bracketType === 'main' ? updatedMain : updatedFlight;
+    targetBracket.rounds[roundIdx][matchIdx].status = 'active';
+    targetBracket.rounds[roundIdx][matchIdx].table = parseInt(tableNum);
+
+    if (bracketType === 'main') {
+      setMainBracket({ ...targetBracket });
+    } else {
+      setFlightBracket({ ...targetBracket });
+    }
+  };
+
+  const proceedToKnockouts = () => {
+    const ties = findBoundaryTies();
+    if (ties.length > 0) {
+      triggerAlertDialog("Please resolve all 6-Red Shootout Deciders for group-stage ties before proceeding to Knockouts!");
+      return;
+    }
+
+    const { mainDrawPlayers, flightDrawPlayers } = getBracketsDistribution();
+
+    if (mainDrawPlayers.length === 0) {
+      triggerAlertDialog("No qualifiers found for the Main Bracket. Check qualification rules.");
+      return;
+    }
+
+    const mainB = generatePowerOfTwoBracket(mainDrawPlayers, "Main Championship");
+    const flightB = generatePowerOfTwoBracket(flightDrawPlayers, "Flight Cup");
+
+    setMainBracket(mainB);
+    setFlightBracket(flightB);
+    setMainKoRound(0);
+    setFlightKoRound(0);
+    advanceToStep('knockouts');
+    setKoTab('main');
+
+    setTimeout(() => {
+      autoAssignKoTables();
+    }, 100);
+  };
+
+  // Progress to next round inside the knockout brackets strictly + checking for ties at round end
+  const advanceBracketRound = (bracketType) => {
+    const isMain = bracketType === 'main';
+    const bracket = isMain ? mainBracket : flightBracket;
+    const currentRoundIdx = isMain ? mainKoRound : flightKoRound;
+
+    if (!bracket) return;
+
+    // Verify all matches in current round are complete
+    const roundMatches = bracket.rounds[currentRoundIdx];
+    const uncompleted = roundMatches.some(m => m.status !== 'completed');
+
+    if (uncompleted) {
+      triggerAlertDialog(`Please complete all matches in the current round before advancing!`);
+      return;
+    }
+
+    // 6-Red Shootout Tie Check: Detect if any completed match in the active round ended in a tied frame score
+    const tiesToResolve = roundMatches.filter(m => m.p1Score === m.p2Score && !m.shootoutWinnerId);
+    if (tiesToResolve.length > 0) {
+      setKnockoutShootouts({
+        bracketType,
+        roundIdx: currentRoundIdx,
+        matches: tiesToResolve
+      });
+      return;
+    }
+
+    if (currentRoundIdx >= bracket.rounds.length - 1) {
+      triggerAlertDialog("This bracket is already in the final round!");
+      return;
+    }
+
+    if (isMain) {
+      setMainKoRound(prev => prev + 1);
+    } else {
+      setFlightKoRound(prev => prev + 1);
+    }
+
+    // Allocate tables for new round after state updates
+    setTimeout(() => {
+      autoAssignKoTables();
+    }, 50);
+  };
+
+  // Resolve knockout match shootout deciders
+  const resolveKoShootout = (matchId, winnerId) => {
+    if (!knockoutShootouts) return;
+
+    const { bracketType, roundIdx } = knockoutShootouts;
+    const bracket = bracketType === 'main' ? { ...mainBracket } : { ...flightBracket };
+
+    let matchIdx = -1;
+    bracket.rounds[roundIdx].forEach((m, idx) => {
+      if (m.id === matchId) {
+        matchIdx = idx;
+      }
+    });
+
+    if (matchIdx !== -1) {
+      const match = bracket.rounds[roundIdx][matchIdx];
+      match.shootoutWinnerId = winnerId;
+      match.winnerId = winnerId;
+
+      // Propagate the shootout winner forward through the bracket rounds
+      propagateWinners(bracket.rounds, roundIdx);
+
+      if (bracketType === 'main') {
+        setMainBracket({ ...bracket });
+      } else {
+        setFlightBracket({ ...bracket });
+      }
+
+      // Filter resolved shootout from modal list
+      const remainingTies = knockoutShootouts.matches.filter(m => m.id !== matchId);
+      if (remainingTies.length === 0) {
+        setKnockoutShootouts(null);
+        // All shootouts resolved -> Auto-advance the round
+        if (bracketType === 'main') {
+          setMainKoRound(prev => prev + 1);
+        } else {
+          setFlightKoRound(prev => prev + 1);
+        }
+        setTimeout(() => {
+          autoAssignKoTables();
+        }, 50);
+      } else {
+        setKnockoutShootouts({
+          ...knockoutShootouts,
+          matches: remainingTies
+        });
+      }
+    }
+  };
+
+  const getRrProgress = () => {
+    if (rrMatches.length === 0) return 0;
+    const completed = rrMatches.filter(m => m.status === 'completed').length;
+    return Math.round((completed / rrMatches.length) * 100);
+  };
+
+  const handleTableClick = (tableNum, activeMatch, phase) => {
+    if (!activeMatch) return;
+    
+    if (phase === 'rr') {
+      setScoringModal({
+        tableNum,
+        match: activeMatch,
+        phase: 'rr'
+      });
+    } else {
+      let foundRoundIdx = -1;
+      let foundMatchIdx = -1;
+      let foundBracketType = null;
+
+      if (mainBracket) {
+        mainBracket.rounds.forEach((round, rIndex) => {
+          round.forEach((m, mIndex) => {
+            if (m.id === activeMatch.id) {
+              foundRoundIdx = rIndex;
+              foundMatchIdx = mIndex;
+              foundBracketType = 'main';
+            }
+          });
+        });
+      }
+
+      if (foundBracketType === null && flightBracket) {
+        flightBracket.rounds.forEach((round, rIndex) => {
+          round.forEach((m, mIndex) => {
+            if (m.id === activeMatch.id) {
+              foundRoundIdx = rIndex;
+              foundMatchIdx = mIndex;
+              foundBracketType = 'flight';
+            }
+          });
+        });
+      }
+
+      if (foundRoundIdx !== -1 && foundMatchIdx !== -1) {
+        setScoringModal({
+          tableNum,
+          match: activeMatch,
+          phase: 'ko',
+          roundIdx: foundRoundIdx,
+          matchIdx: foundMatchIdx,
+          bracketType: foundBracketType
+        });
+      }
+    }
+  };
+
+  const formatTimer = (seconds) => {
+    const m = Math.floor(seconds / 60).toString().padStart(2, '0');
+    const s = (seconds % 60).toString().padStart(2, '0');
+    return `${m}:${s}`;
+  };
+
+  const getCurrentRoundByes = () => {
+    return sectionByes.filter(b => b.roundNumber === rrRound).map(b => b.player);
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-900 text-slate-100 flex flex-col font-sans antialiased selection:bg-teal-500 selection:text-slate-950">
+      
+      {/* --- HEADER --- */}
+      <header className="bg-slate-950 border-b border-slate-800 shadow-xl sticky top-0 z-50">
+        <div className="max-w-7xl mx-auto px-4 py-4 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="bg-gradient-to-tr from-teal-500 to-emerald-400 p-2.5 rounded-xl shadow-lg shadow-teal-500/20">
+              <Trophy className="w-7 h-7 text-slate-950 stroke-[2.5]" />
+            </div>
+            <div>
+              <h1 className="text-xl md:text-2xl font-black tracking-tight text-white flex items-center gap-2">
+                CUE-MASTER <span className="text-teal-400 text-xs px-2 py-0.5 rounded-full border border-teal-500/30 bg-teal-950/50">PRO EDITION</span>
+              </h1>
+              <p className="text-xs text-slate-400 font-medium">Pool Round Robin & Dual Knockout System</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {step !== 'setup' && (
+              <button 
+                onClick={() => {
+                  triggerConfirmDialog(
+                    "Are you sure you want to reset and start a new tournament? All score progress will be lost.",
+                    () => {
+                      setStep('setup');
+                      setMaxStepReached(0);
+                      setRrMatches([]);
+                      setSections([]);
+                      setSectionByes([]);
+                      setScoringModal(null);
+                      setRrRound(1);
+                      setTimerRunning(false);
+                      setShootoutOverrides({});
+                      setMainKoRound(0);
+                      setFlightKoRound(0);
+                      setKnockoutShootouts(null);
+                    }
+                  );
+                }}
+                className="flex items-center gap-2 bg-slate-800 hover:bg-rose-955 hover:text-rose-200 text-slate-300 font-semibold text-xs py-2 px-3.5 rounded-lg border border-slate-700 transition duration-150"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset Tournament
+              </button>
+            )}
+            <div className="text-xs px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+              Live Tables: {tableCount}
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* --- STEP PROGRESS BAR (INTERACTIVE TAB JUMP NAVIGATION) --- */}
+      <div className="bg-slate-950/40 border-b border-slate-800/60 py-2.5">
+        <div className="max-w-7xl mx-auto px-4 flex flex-wrap items-center gap-1 sm:gap-2 text-xs font-semibold text-slate-400">
+          {stepsOrder.map((stepKey, idx) => {
+            const label = [
+              '1. Roster Setup',
+              '2. Sort Sections',
+              '3. Round Robin Play',
+              '4. Post-Section Rules',
+              '5. Knockout Stage'
+            ][idx];
+            const isCurrent = step === stepKey;
+            const isUnlocked = idx <= maxStepReached;
+
+            return (
+              <React.Fragment key={stepKey}>
+                {idx > 0 && <ChevronRight className="w-3 h-3 text-slate-750 shrink-0" />}
+                <button
+                  onClick={() => isUnlocked && setStep(stepKey)}
+                  disabled={!isUnlocked}
+                  className={`px-2.5 py-1 rounded-lg transition duration-150 shrink-0 text-left ${
+                    isCurrent 
+                      ? 'text-teal-400 bg-teal-955/50 border border-teal-500/30' 
+                      : isUnlocked 
+                      ? 'text-slate-300 hover:text-white hover:bg-slate-800/40 cursor-pointer' 
+                      : 'text-slate-600 cursor-not-allowed opacity-40'
+                  }`}
+                >
+                  {label}
+                </button>
+              </React.Fragment>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* --- MAIN APPLICATION FRAME --- */}
+      <main className="flex-grow max-w-7xl w-full mx-auto p-4 flex flex-col gap-6">
+
+        {/* ================= STEP 1: SETUP SCREEN ================= */}
+        {step === 'setup' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            
+            {/* Player Roster Configuration */}
+            <div className="lg:col-span-7 bg-slate-955/50 backdrop-blur-md rounded-2xl border border-slate-800 p-6 shadow-xl flex flex-col gap-5">
+              <div className="flex justify-between items-center border-b border-slate-800 pb-4">
+                <div className="flex items-center gap-2">
+                  <Users className="w-5 h-5 text-teal-400" />
+                  <h2 className="text-lg font-bold text-white">Player Roster & Seeding</h2>
+                </div>
+                <span className="text-xs font-bold text-slate-400 bg-slate-900 border border-slate-800 px-2.5 py-1 rounded-full">
+                  Total Enrolled: {players.length}
+                </span>
+              </div>
+
+              {/* Paste block */}
+              <div>
+                <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">
+                  Quick-add Players (One Name Per Line)
+                </label>
+                <div className="flex gap-2">
+                  <textarea
+                    value={playerInput}
+                    onChange={(e) => setPlayerInput(e.target.value)}
+                    placeholder="E.g.&#10;John Doe&#10;Jane Smith&#10;Harry Potter"
+                    className="flex-grow bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-500 font-mono resize-none h-24"
+                  />
+                  <button
+                    onClick={handleAddPlayer}
+                    className="bg-teal-500 hover:bg-teal-400 text-slate-950 font-black px-6 rounded-xl transition duration-150 flex flex-col items-center justify-center gap-1 shadow-lg shadow-teal-500/10"
+                  >
+                    <Plus className="w-5 h-5" />
+                    <span>Add</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Player Grid List */}
+              <div className="bg-slate-900/60 rounded-xl border border-slate-800 max-h-[350px] overflow-y-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-955/80 sticky top-0 text-xs font-bold text-slate-400 uppercase tracking-wider border-b border-slate-800">
+                    <tr>
+                      <th className="py-3 px-4 w-16 text-center">Seed Order</th>
+                      <th className="py-3 px-4">Player Name</th>
+                      <th className="py-3 px-4 w-24 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/50">
+                    {players.length === 0 ? (
+                      <tr>
+                        <td colSpan="3" className="py-12 text-center text-slate-500 font-medium">
+                          No players enrolled yet. Add some above to start seed layout!
+                        </td>
+                      </tr>
+                    ) : (
+                      players.map((p, idx) => (
+                        <tr key={p.id} className="hover:bg-slate-800/40 transition">
+                          <td className="py-2 px-4 text-center">
+                            <input
+                              type="number"
+                              min="1"
+                              max={players.length}
+                              value={p.seed}
+                              onChange={(e) => handleSeedChange(p.id, e.target.value)}
+                              className="bg-slate-955 border border-slate-700 rounded-lg w-12 py-1 text-center font-bold text-teal-400 text-xs focus:outline-none focus:border-teal-500"
+                            />
+                          </td>
+                          <td className="py-2 px-4 font-semibold text-slate-200">
+                            {p.name}
+                            {idx === 0 && <span className="ml-2 text-[10px] bg-amber-500/10 text-amber-400 border border-amber-500/20 px-1.5 py-0.5 rounded font-bold">Top Seed</span>}
+                          </td>
+                          <td className="py-2 px-4 text-right">
+                            <button
+                              onClick={() => removePlayer(p.id)}
+                              className="text-rose-400 hover:text-rose-350 p-1 rounded-md hover:bg-rose-955/40 transition inline-block"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {players.length > 0 && (
+                <button
+                  onClick={clearAllPlayers}
+                  className="self-end text-xs font-bold text-slate-500 hover:text-rose-400 transition flex items-center gap-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Clear All Players
+                </button>
+              )}
+            </div>
+
+            {/* Tournament Mechanics */}
+            <div className="lg:col-span-5 flex flex-col gap-6">
+              
+              <div className="bg-slate-955/50 backdrop-blur-md rounded-2xl border border-slate-800 p-6 shadow-xl flex flex-col gap-5">
+                <div className="flex items-center gap-2 border-b border-slate-800 pb-4">
+                  <Settings className="w-5 h-5 text-teal-400" />
+                  <h2 className="text-lg font-bold text-white">Structure Config</h2>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-400 uppercase mb-2">Round Robin Sections</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="10"
+                      value={numSections}
+                      onChange={(e) => setNumSections(Math.max(1, parseInt(e.target.value) || 1))}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-slate-100 font-bold focus:outline-none focus:border-teal-500"
+                    />
+                    <span className="text-[10px] text-slate-550 mt-1 block">
+                      Avg. {players.length ? Math.ceil(players.length / numSections) : 0} players per section.
+                    </span>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-400 uppercase mb-2">Available Tables</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="40"
+                      value={tableCount}
+                      onChange={(e) => setTableCount(Math.max(1, parseInt(e.target.value) || 1))}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-slate-100 font-bold focus:outline-none focus:border-teal-500"
+                    />
+                    <span className="text-[10px] text-slate-500 mt-1 block">
+                      Matches assigned randomly.
+                    </span>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-400 uppercase mb-2">Points per RR Win</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={pointsPerWin}
+                      onChange={(e) => setPointsPerWin(Math.max(1, parseInt(e.target.value) || 1))}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-slate-100 font-bold focus:outline-none focus:border-teal-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-400 uppercase mb-2">Round Duration (Mins)</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="180"
+                      value={timerDuration}
+                      onChange={(e) => handleTimerDurationChange(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-slate-100 font-bold focus:outline-none focus:border-teal-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Separated Match Formats For Section and Post-Section Brackets */}
+                <div className="border-t border-slate-800/80 pt-4 flex flex-col gap-4">
+                  <span className="text-xs font-bold text-teal-400 uppercase tracking-wider block">Match Frame Formats</span>
+                  
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1.5">Section RR</label>
+                      <select
+                        value={bestOfFramesSection}
+                        onChange={(e) => setBestOfFramesSection(parseInt(e.target.value))}
+                        className="w-full bg-slate-900 border border-slate-750 rounded-lg px-2.5 py-2 text-xs text-slate-100 font-bold focus:outline-none focus:border-teal-500"
+                      >
+                        <option value="1">Best of 1</option>
+                        <option value="3">Best of 3</option>
+                        <option value="5">Best of 5</option>
+                        <option value="7">Best of 7</option>
+                        <option value="9">Best of 9</option>
+                        <option value="11">Best of 11</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1.5">Main Cup KO</label>
+                      <select
+                        value={bestOfFramesMain}
+                        onChange={(e) => setBestOfFramesMain(parseInt(e.target.value))}
+                        className="w-full bg-slate-900 border border-slate-750 rounded-lg px-2.5 py-2 text-xs text-slate-100 font-bold focus:outline-none focus:border-teal-500"
+                      >
+                        <option value="1">Best of 1</option>
+                        <option value="3">Best of 3</option>
+                        <option value="5">Best of 5</option>
+                        <option value="7">Best of 7</option>
+                        <option value="9">Best of 9</option>
+                        <option value="11">Best of 11</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1.5">Flight Cup KO</label>
+                      <select
+                        value={bestOfFramesFlight}
+                        onChange={(e) => setBestOfFramesFlight(parseInt(e.target.value))}
+                        className="w-full bg-slate-900 border border-slate-750 rounded-lg px-2.5 py-2 text-xs text-slate-100 font-bold focus:outline-none focus:border-teal-500"
+                      >
+                        <option value="1">Best of 1</option>
+                        <option value="3">Best of 3</option>
+                        <option value="5">Best of 5</option>
+                        <option value="7">Best of 7</option>
+                        <option value="9">Best of 9</option>
+                        <option value="11">Best of 11</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-slate-900/50 p-4 rounded-xl border border-slate-800 text-xs text-slate-400 flex flex-col gap-2">
+                  <div className="flex items-center gap-1.5 font-bold text-slate-350">
+                    <HelpCircle className="w-4 h-4 text-teal-400" />
+                    <span>Configurable Stages:</span>
+                  </div>
+                  <p>
+                    Set short frame formats for quick section qualifiers (e.g. Best of 3) and expand to longer formats for the final knockout brackets (e.g. Best of 7/9) separately.
+                  </p>
+                </div>
+
+                <button
+                  onClick={distributePlayersIntoSections}
+                  className="w-full bg-gradient-to-r from-teal-500 to-emerald-400 hover:from-teal-400 hover:to-emerald-300 text-slate-950 font-black text-sm py-4 rounded-xl shadow-lg shadow-teal-500/20 hover:shadow-teal-500/35 transition-all flex items-center justify-center gap-2.5 group"
+                >
+                  <Sliders className="w-5 h-5 transition-transform group-hover:scale-110" />
+                  PROCEED TO SECTION GROUPING
+                </button>
+              </div>
+
+            </div>
+          </div>
+        )}
+
+
+        {/* ================= STEP 2: MANUAL SECTION SORTING BOARD ================= */}
+        {step === 'customise_sections' && (
+          <div className="flex flex-col gap-6">
+            
+            <div className="bg-slate-955/50 backdrop-blur-md rounded-2xl border border-slate-800 p-6 shadow-xl flex flex-col md:flex-row items-center justify-between gap-4">
+              <div>
+                <h2 className="text-xl font-black text-white flex items-center gap-2">
+                  <Sliders className="w-6 h-6 text-teal-400" />
+                  Step 2: Interactive Section Sorting Board
+                </h2>
+                <p className="text-sm text-slate-400 mt-1">
+                  Adjust section groups below. Change a player's group using their dropdown card selector.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={distributePlayersIntoSections}
+                  className="bg-slate-900 hover:bg-slate-850 text-slate-355 border border-slate-800 text-xs font-bold py-2.5 px-4 rounded-xl transition duration-150"
+                  title="Restores the standard balanced snake distribution"
+                >
+                  Reset to Auto-Snake Seeding
+                </button>
+              </div>
+            </div>
+
+            {/* Side-by-side Section Panels */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {sections.map((secPlayers, secIdx) => (
+                <div 
+                  key={secIdx} 
+                  className="bg-slate-950/40 rounded-2xl border border-slate-800 p-5 flex flex-col min-h-[400px] shadow-lg"
+                >
+                  {/* Section Title Banner */}
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+                    <div className="flex items-center gap-2">
+                      <span className="w-3 h-3 rounded-full bg-teal-400"></span>
+                      <h3 className="font-extrabold text-sm uppercase text-slate-200 tracking-wider">
+                        Section {secIdx + 1}
+                      </h3>
+                    </div>
+                    <span className="text-xs font-black text-teal-400 bg-teal-955/40 border border-teal-500/20 px-2.5 py-0.5 rounded-full">
+                      {secPlayers.length} Players
+                    </span>
+                  </div>
+
+                  {/* Players inside this section */}
+                  <div className="flex flex-col gap-2.5 flex-grow overflow-y-auto max-h-[450px]">
+                    {secPlayers.length === 0 ? (
+                      <div className="flex-grow flex flex-col items-center justify-center p-6 border-2 border-dashed border-slate-800 rounded-xl text-slate-650 text-xs italic">
+                        No players inside Section {secIdx + 1}. Move players here!
+                      </div>
+                    ) : (
+                      secPlayers.map((p) => (
+                        <div 
+                          key={p.id} 
+                          className="bg-slate-900 hover:bg-slate-850 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-3 transition"
+                        >
+                          <div className="flex items-center gap-2.5 truncate">
+                            <div className="bg-slate-950 border border-slate-800 text-[10px] font-black text-slate-400 w-6 h-6 rounded flex items-center justify-center shrink-0">
+                              #{p.seed}
+                            </div>
+                            <span className="text-xs font-black text-white truncate">
+                              {p.name}
+                            </span>
+                          </div>
+
+                          {/* Action Selector to change section manually */}
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">Group:</span>
+                            <select
+                              value={secIdx}
+                              onChange={(e) => handleMovePlayerSection(p.id, secIdx, parseInt(e.target.value))}
+                              className="bg-slate-950 border border-slate-705 text-xs font-bold text-teal-400 rounded-lg px-2 py-1 focus:outline-none focus:border-teal-500 transition"
+                            >
+                              {sections.map((_, idx) => (
+                                <option key={idx} value={idx}>
+                                  Sec {idx + 1}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Quick check warning */}
+            {sections.some(sec => sec.length < 2) && (
+              <div className="bg-rose-955/20 border border-rose-500/30 rounded-xl p-4 flex items-start gap-3">
+                <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                <div>
+                  <h4 className="text-xs font-bold text-rose-300 uppercase tracking-wider">Invalid Grouping Detected</h4>
+                  <p className="text-xs text-rose-400 mt-1">
+                    Every section needs at least 2 players to run properly. Please move players to fill empty or lone-player sections.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Continue Actions */}
+            <div className="flex gap-4">
+              <button
+                onClick={() => setStep('setup')}
+                className="bg-slate-850 hover:bg-slate-700 text-slate-300 font-bold text-sm py-3.5 px-6 rounded-xl transition duration-150"
+              >
+                Back to Roster
+              </button>
+
+              <button
+                onClick={confirmSectionsAndStart}
+                disabled={sections.some(sec => sec.length < 2)}
+                className="flex-grow bg-gradient-to-r from-teal-500 to-emerald-400 hover:from-teal-400 hover:to-emerald-300 disabled:opacity-50 disabled:pointer-events-none text-slate-950 font-black text-sm py-3.5 px-8 rounded-xl transition duration-150 flex items-center justify-center gap-2 shadow-lg shadow-teal-500/15"
+              >
+                <Play className="w-4 h-4 fill-slate-950" />
+                LOCK SECTIONS & START TOURNAMENT MATCHES
+              </button>
+            </div>
+
+          </div>
+        )}
+
+
+        {/* ================= STEP 3: ROUND ROBIN PLAY ================= */}
+        {step === 'round_robin' && (
+          <div className="flex flex-col gap-6">
+            
+            {/* ROUND BY ROUND TIMER & PLAY CONTROLLER */}
+            <div className="bg-slate-950/80 rounded-2xl border border-teal-500/30 p-5 shadow-2xl grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+              
+              {/* Round Navigation Panel */}
+              <div className="lg:col-span-4 flex items-center justify-between lg:justify-start gap-4 border-r border-slate-800/80 pr-6">
+                <div>
+                  <span className="text-[10px] font-black uppercase text-teal-400 tracking-widest block">Active Phase</span>
+                  <h2 className="text-2xl font-black text-white flex items-center gap-2 mt-0.5">
+                    Round {rrRound} <span className="text-slate-500 text-base font-normal">of {maxRrRounds}</span>
+                  </h2>
+                  <div className="flex items-center gap-1.5 mt-1">
+                    <span className="text-xs text-slate-400 font-medium">
+                      {rrMatches.filter(m => m.roundNumber === rrRound && m.status === 'completed').length} / {rrMatches.filter(m => m.roundNumber === rrRound).length} Done
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex gap-2">
+                  <button
+                    onClick={handlePrevRound}
+                    disabled={rrRound === 1}
+                    className="p-2 bg-slate-900 border border-slate-800 rounded-lg hover:bg-slate-800 text-slate-300 disabled:opacity-40 transition"
+                  >
+                    <ChevronLeft className="w-5 h-5" />
+                  </button>
+                  <button
+                    onClick={handleNextRound}
+                    className="flex items-center gap-1.5 px-4 py-2 bg-teal-500 hover:bg-teal-400 text-slate-950 font-black text-xs rounded-lg transition"
+                    title={rrRound === maxRrRounds ? "Finish Round Robin phase and calculate standings" : "Proceed to next round"}
+                  >
+                    <span>{rrRound === maxRrRounds ? "Finish & Draw" : "Next Round"}</span>
+                    <FastForward className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Timer Panel */}
+              <div className="lg:col-span-4 flex items-center justify-between lg:justify-center gap-6 border-r border-slate-800/80 pr-6">
+                <div className="flex items-center gap-3">
+                  <div className="bg-slate-900 p-2 rounded-xl border border-slate-800">
+                    <Clock className="w-5 h-5 text-teal-400" />
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-black uppercase text-slate-505 tracking-widest block">Round Timer</span>
+                    <span className={`text-3xl font-mono font-black ${timeLeft < 180 ? 'text-rose-400 animate-pulse' : 'text-slate-100'}`}>
+                      {formatTimer(timeLeft)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setTimerRunning(!timerRunning)}
+                    className={`p-2.5 rounded-xl transition font-black text-xs ${
+                      timerRunning 
+                        ? 'bg-amber-955/40 text-amber-400 border border-amber-500/30 hover:bg-amber-900/40' 
+                        : 'bg-teal-500 hover:bg-teal-400 text-slate-950 shadow-lg shadow-teal-500/15'
+                    }`}
+                  >
+                    {timerRunning ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 fill-slate-950" />}
+                  </button>
+                  <button
+                    onClick={handleResetTimer}
+                    className="p-2.5 bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200 rounded-xl transition"
+                    title="Reset Timer"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+                  
+                  {/* Small duration config modifier */}
+                  <input
+                    type="number"
+                    min="1"
+                    value={timerDuration}
+                    onChange={(e) => handleTimerDurationChange(e.target.value)}
+                    className="bg-slate-900 border border-slate-800 text-xs font-bold w-12 py-2 text-center rounded-lg text-slate-350 focus:outline-none focus:border-teal-500"
+                    title="Change default minutes"
+                  />
+                </div>
+              </div>
+
+              {/* Byes for Current Round Panel */}
+              <div className="lg:col-span-4 flex items-center gap-3">
+                <div className="bg-slate-900 p-2 rounded-xl border border-slate-800 shrink-0">
+                  <Calendar className="w-5 h-5 text-amber-400" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] font-black uppercase text-slate-500 tracking-widest block">Round Byes</span>
+                  <div className="flex flex-wrap gap-1 mt-1">
+                    {getCurrentRoundByes().length === 0 ? (
+                      <span className="text-xs text-slate-400 italic">No byes this round</span>
+                    ) : (
+                      getCurrentRoundByes().map(p => (
+                        <span key={p.id} className="text-[10px] font-bold bg-amber-955/20 text-amber-400 border border-amber-500/20 px-2 py-0.5 rounded truncate max-w-[120px]">
+                          {p.name}
+                        </span>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+
+            </div>
+
+            {/* Quick Live Table Monitor (INTERACTIVE CLICK SCORING) */}
+            <div className="bg-slate-955/40 rounded-2xl border border-slate-800 p-4 shadow-inner">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3 flex items-center gap-1.5">
+                <Grid className="w-4 h-4 text-teal-400" />
+                Active Table Allocations (Click an occupied table to input scores)
+              </h3>
+              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3">
+                {Array.from({ length: tableCount }).map((_, idx) => {
+                  const tableNum = idx + 1;
+                  const activeMatch = rrMatches.find(m => m.status === 'active' && m.table === tableNum);
+                  return (
+                    <button 
+                      key={tableNum} 
+                      onClick={() => handleTableClick(tableNum, activeMatch, 'rr')}
+                      disabled={!activeMatch}
+                      className={`p-2.5 rounded-xl border text-center transition flex flex-col justify-between h-20 w-full group relative overflow-hidden ${
+                        activeMatch 
+                          ? 'bg-teal-955/40 border-teal-500/50 hover:bg-teal-900/50 hover:border-teal-400 text-teal-300 cursor-pointer shadow-lg shadow-teal-500/5' 
+                          : 'bg-slate-900/60 border-slate-800/80 text-slate-655 cursor-not-allowed'
+                      }`}
+                    >
+                      {activeMatch && (
+                        <div className="absolute inset-0 bg-teal-505/5 opacity-0 group-hover:opacity-100 transition duration-150" />
+                      )}
+                      
+                      <div className="flex justify-between items-center w-full z-10">
+                        <span className="text-[10px] font-black uppercase tracking-wider block">Table {tableNum}</span>
+                        {activeMatch && (
+                          <span className="text-[8px] bg-teal-500/20 text-teal-400 px-1 py-0.2 rounded font-black group-hover:bg-teal-400 group-hover:text-slate-950 transition">
+                            SCORE
+                          </span>
+                        )}
+                      </div>
+
+                      {activeMatch ? (
+                        <div className="flex flex-col z-10 w-full">
+                          <span className="text-[11px] font-bold truncate text-slate-100">{activeMatch.player1.name}</span>
+                          <span className="text-[9px] text-slate-400 font-black uppercase tracking-widest my-0.5">vs</span>
+                          <span className="text-[11px] font-bold truncate text-slate-100">{activeMatch.player2.name}</span>
+                        </div>
+                      ) : (
+                        <span className="text-xs font-semibold italic my-auto text-slate-500 w-full text-center">Vacant</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Grid Layout of Section Play */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              
+              {/* Left Column: Match Fixtures and Score Inputs (7 cols) */}
+              <div className="lg:col-span-7 flex flex-col gap-6">
+                <div className="bg-slate-955/50 backdrop-blur-md rounded-2xl border border-slate-800 p-6 shadow-xl">
+                  
+                  <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center border-b border-slate-800 pb-4 gap-3 mb-5">
+                    <div>
+                      <h3 className="text-lg font-black text-white flex items-center gap-2">
+                        <span>Current Round {rrRound} Fixtures</span>
+                      </h3>
+                      <p className="text-xs text-slate-400">Showing matches scheduled for this round. Only active round matches can be scored.</p>
+                    </div>
+
+                    <button 
+                      onClick={() => autoAssignTablesForRound(rrMatches, rrRound, tableCount)}
+                      className="text-xs font-bold text-teal-400 bg-teal-950/40 border border-teal-500/20 py-1.5 px-3 rounded-lg hover:bg-teal-900/50 transition flex items-center gap-1.5 self-end"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" /> Re-assign Round Tables
+                    </button>
+                  </div>
+
+                  {/* Filtered list of matches belonging to the current selected round */}
+                  <div className="flex flex-col gap-4 max-h-[600px] overflow-y-auto pr-2">
+                    {sections.map((_, secIdx) => {
+                      const roundMatches = rrMatches.filter(m => m.sectionIndex === secIdx && m.roundNumber === rrRound);
+                      if (roundMatches.length === 0) return null;
+                      
+                      return (
+                        <div key={secIdx} className="flex flex-col gap-2.5">
+                          <span className="text-[10px] font-black uppercase text-teal-400 tracking-wider">
+                            Section {secIdx + 1}
+                          </span>
+
+                          <div className="flex flex-col gap-2">
+                            {roundMatches.map((match) => (
+                              <div 
+                                key={match.id}
+                                className={`p-3.5 rounded-xl border transition flex flex-col sm:flex-row items-center justify-between gap-4 ${
+                                  match.status === 'completed' 
+                                    ? 'bg-slate-900/40 border-slate-800/80 text-slate-500' 
+                                    : match.status === 'active'
+                                    ? 'bg-teal-955/20 border-teal-500/40 text-slate-100 shadow-md shadow-teal-500/5'
+                                    : 'bg-slate-900/80 border-slate-800 text-slate-350'
+                                }`}
+                              >
+                                {/* Match Info */}
+                                <div className="flex items-center gap-3 w-full sm:w-auto">
+                                  <div className="bg-slate-950 border border-slate-800 text-[10px] font-black text-slate-400 w-7 h-7 rounded-lg flex items-center justify-center shrink-0">
+                                    #{match.playOrder}
+                                  </div>
+
+                                  <div className="text-left leading-tight">
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-xs text-slate-400 font-semibold uppercase">Round {match.roundNumber}</span>
+                                      {match.status === 'active' && (
+                                        <span className="text-[9px] bg-teal-500 text-slate-950 font-black px-1.5 py-0.5 rounded uppercase tracking-wider flex items-center gap-1">
+                                          Table {match.table || 'N/A'}
+                                        </span>
+                                      )}
+                                      {match.status === 'completed' && (
+                                        <span className="text-[9px] bg-slate-800 text-slate-400 font-bold px-1.5 py-0.5 rounded uppercase tracking-wider">
+                                          Final
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-xs mt-0.5 font-medium text-slate-505">
+                                      Seed {match.player1.seed} vs Seed {match.player2.seed}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {/* Player Confrontation */}
+                                <div className="flex-grow flex items-center justify-center gap-2 w-full sm:w-auto">
+                                  <span className={`text-sm font-bold truncate max-w-[120px] text-right ${match.winnerId === match.player1.id ? 'text-teal-400 font-extrabold' : ''}`}>
+                                    {match.player1.name}
+                                  </span>
+                                  
+                                  <div className="flex items-center gap-1 bg-slate-950 p-1.5 rounded-lg border border-slate-800">
+                                    {match.status === 'completed' ? (
+                                      <div className="flex items-center gap-3 px-3 font-mono font-black text-base">
+                                        <span className={match.p1Score > match.p2Score ? 'text-teal-400' : 'text-slate-400'}>
+                                          {match.p1Score}
+                                        </span>
+                                        <span className="text-slate-655 font-sans text-xs font-normal">to</span>
+                                        <span className={match.p2Score > match.p1Score ? 'text-teal-400' : 'text-slate-400'}>
+                                          {match.p2Score}
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      <ScoreEntryForm 
+                                        match={match} 
+                                        bestOf={bestOfFramesSection}
+                                        onSubmit={(s1, s2) => submitRrScore(match.id, s1, s2)} 
+                                      />
+                                    )}
+                                  </div>
+
+                                  <span className={`text-sm font-bold truncate max-w-[120px] text-left ${match.winnerId === match.player2.id ? 'text-teal-400 font-extrabold' : ''}`}>
+                                    {match.player2.name}
+                                  </span>
+                                </div>
+
+                                {/* Table Selectors */}
+                                <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                                  {match.status === 'completed' ? (
+                                    <button 
+                                      onClick={() => resetRrMatch(match.id)}
+                                      className="text-slate-400 hover:text-slate-200 text-xs py-1 px-2 hover:bg-slate-800 rounded transition"
+                                    >
+                                      Edit Score
+                                    </button>
+                                  ) : (
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-[10px] text-slate-505 font-bold uppercase">Table:</span>
+                                      <select
+                                        value={match.table || ''}
+                                        onChange={(e) => manuallyAssignTable(match.id, e.target.value)}
+                                        className="bg-slate-955 border border-slate-800 text-[10px] font-bold text-slate-355 rounded px-1.5 py-1 focus:outline-none"
+                                      >
+                                        <option value="">Vacant</option>
+                                        {Array.from({ length: tableCount }).map((_, idx) => (
+                                          <option key={idx + 1} value={idx + 1}>T {idx + 1}</option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  )}
+                                </div>
+
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                </div>
+              </div>
+
+              {/* Right Column: Leaderboards */}
+              <div className="lg:col-span-5 flex flex-col gap-6 sticky top-24">
+                {sections.map((secPlayers, secIdx) => {
+                  const standings = calculateSectionStandings(secIdx);
+                  return (
+                    <div key={secIdx} className="bg-slate-955/50 backdrop-blur-md rounded-2xl border border-slate-800 p-5 shadow-xl">
+                      <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-3">
+                        <div className="flex items-center gap-2">
+                          <span className="w-2.5 h-2.5 rounded-full bg-teal-500"></span>
+                          <h4 className="font-black text-sm uppercase tracking-wide text-white">Section {secIdx + 1} Standings</h4>
+                        </div>
+                        <span className="text-[10px] text-slate-400 uppercase font-bold">
+                          Wins - Frames For - Diff
+                        </span>
+                      </div>
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="text-slate-550 uppercase tracking-wider font-extrabold text-[10px] border-b border-slate-800/60">
+                              <th className="py-2 px-1 w-6">Pos</th>
+                              <th className="py-2 px-2">Player</th>
+                              <th className="py-2 px-2 text-center w-10">W</th>
+                              <th className="py-2 px-2 text-center w-10">F+</th>
+                              <th className="py-2 px-2 text-center w-10">Diff</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/40">
+                            {standings.map((row, posIdx) => (
+                              <tr 
+                                key={row.player.id} 
+                                className={`hover:bg-slate-800/30 transition ${posIdx < qualifiersPerSection ? 'bg-emerald-955/10' : ''}`}
+                              >
+                                <td className="py-2 px-1 font-bold">
+                                  {posIdx + 1}
+                                </td>
+                                <td className="py-2 px-2 font-semibold text-slate-200">
+                                  <div className="flex items-center gap-1.5">
+                                    {row.player.name}
+                                    <span className="text-[9px] text-slate-500 font-mono">({row.player.seed})</span>
+                                    {posIdx < qualifiersPerSection && (
+                                      <span className="text-[8px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-1 py-0.2 rounded font-black uppercase">
+                                        Q
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-2 px-2 text-center font-mono font-black text-slate-100">
+                                  {row.wins}
+                                </td>
+                                <td className="py-2 px-2 text-center font-mono text-slate-300">
+                                  {row.framesWon}
+                                </td>
+                                <td className={`py-2 px-2 text-center font-mono font-bold ${row.diff > 0 ? 'text-emerald-400' : row.diff < 0 ? 'text-rose-400' : 'text-slate-400'}`}>
+                                  {row.diff > 0 ? `+${row.diff}` : row.diff}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+            </div>
+
+          </div>
+        )}
+
+
+        {/* ================= STEP 4: ADVANCEMENT SELECTION ================= */}
+        {step === 'qualifiers_setup' && (
+          <div className="max-w-4xl mx-auto flex flex-col gap-6">
+            
+            {/* 6-RED SHOOTOUT TIE RESOLUTION ALERT PANEL */}
+            {findBoundaryTies().length > 0 && (
+              <div className="bg-slate-950 border-2 border-teal-500/50 rounded-2xl p-6 shadow-2xl flex flex-col gap-4 animate-in fade-in duration-300">
+                <div className="flex items-start gap-3">
+                  <AlertCircle className="w-6 h-6 text-teal-400 shrink-0 mt-0.5" />
+                  <div>
+                    <h3 className="text-lg font-black text-white uppercase tracking-wider flex items-center gap-2">
+                      6-Red Shootout Decider Needed!
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                      Standings tie status detected on direct qualification cutoff or wildcard cutoff lines. Click on a shootout winner below to resolve the tiebreaker.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {findBoundaryTies().map((tie, idx) => (
+                    <div key={idx} className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
+                      <div className="flex justify-between items-center text-[10px] font-black uppercase text-teal-400 border-b border-slate-800/80 pb-1">
+                        <span>{tie.type}</span>
+                        <span className="text-amber-500">Tied Stats</span>
+                      </div>
+                      
+                      <div className="flex items-center justify-between gap-2 mt-1">
+                        <button
+                          onClick={() => resolveShootoutWinner(tie.players[0].id, tie.players[1].id)}
+                          className="flex-1 bg-slate-950 border border-slate-700 hover:border-teal-500/50 hover:bg-teal-955/20 text-xs font-bold py-2.5 px-3 rounded-lg text-slate-200 transition text-center truncate"
+                        >
+                          🏆 {tie.players[0].name}
+                        </button>
+                        <span className="text-[10px] font-bold text-slate-500">vs</span>
+                        <button
+                          onClick={() => resolveShootoutWinner(tie.players[1].id, tie.players[0].id)}
+                          className="flex-1 bg-slate-950 border border-slate-700 hover:border-teal-500/50 hover:bg-teal-955/20 text-xs font-bold py-2.5 px-3 rounded-lg text-slate-200 transition text-center truncate"
+                        >
+                          🏆 {tie.players[1].name}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="bg-slate-950/50 backdrop-blur-md rounded-2xl border border-slate-800 p-6 shadow-xl flex flex-col gap-6">
+              <div>
+                <h2 className="text-xl font-black text-white flex items-center gap-2">
+                  <Layers className="w-6 h-6 text-teal-400" />
+                  Configure Advancement & Post-Section Brackets
+                </h2>
+                <p className="text-sm text-slate-400 mt-1">
+                  Decide how many players move forward into the **Main Draw** championship and the secondary **Flight Cup** bracket.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-5 border-t border-b border-slate-800 py-6 my-2">
+                <div>
+                  <label className="block text-xs font-black text-slate-400 uppercase tracking-wider mb-2">
+                    Direct Qualifiers Per Section
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="10"
+                    value={qualifiersPerSection}
+                    onChange={(e) => setQualifiersPerSection(Math.max(1, parseInt(e.target.value) || 1))}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-100 focus:outline-none focus:border-teal-500"
+                  />
+                  <span className="text-[10px] text-slate-500 mt-1 block">
+                    Top {qualifiersPerSection} from *each* of the {numSections} sections auto-qualify.
+                    ({qualifiersPerSection * numSections} players)
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-black text-slate-400 uppercase tracking-wider mb-2">
+                    Next-Best Wildcard Spots
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="20"
+                    value={wildcardCount}
+                    onChange={(e) => setWildcardCount(Math.max(0, parseInt(e.target.value) || 0))}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-100 focus:outline-none focus:border-teal-500"
+                  />
+                  <span className="text-[10px] text-slate-500 mt-1 block">
+                    The highest-ranking non-qualifiers across *all* sections based on Stats.
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-black text-slate-400 uppercase tracking-wider mb-2">
+                    Flight Draw Count
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={flightQualifiersCount}
+                    onChange={(e) => setFlightQualifiersCount(Math.max(0, parseInt(e.target.value) || 0))}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-100 focus:outline-none focus:border-teal-500"
+                  />
+                  <span className="text-[10px] text-slate-500 mt-1 block">
+                    Remaining players allocated to the consoling Flight cup.
+                  </span>
+                </div>
+              </div>
+
+              {/* Live Distribution Summary */}
+              <div className="bg-slate-900/40 border border-slate-800 rounded-xl p-5">
+                <h3 className="text-xs font-bold text-slate-300 uppercase tracking-wider mb-4">Proposed Bracket Allocations</h3>
+                
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  {/* Main Draw List */}
+                  <div className="bg-slate-950 p-4 rounded-xl border border-slate-800">
+                    <h4 className="text-sm font-bold text-teal-400 mb-2 flex items-center justify-between">
+                      <span>Main Draw Championship ({getBracketsDistribution().mainDrawPlayers.length} Players)</span>
+                      <Trophy className="w-4 h-4 text-amber-400" />
+                    </h4>
+                    <p className="text-xs text-slate-500 mb-3">Single elimination championship. Bracket size will be adjusted to next highest power of 2 with BYEs.</p>
+                    
+                    <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto">
+                      {getBracketsDistribution().mainDrawPlayers.map((p, idx) => {
+                        const isWildcard = getBracketsDistribution().allWildcards.some(w => w.id === p.id);
+                        return (
+                          <span key={p.id} className={`text-[10px] font-semibold px-2 py-1 rounded border flex items-center gap-1 ${
+                            isWildcard 
+                              ? 'bg-amber-955/20 border-amber-500/20 text-amber-300' 
+                              : 'bg-teal-955/20 border-teal-500/20 text-teal-300'
+                          }`}>
+                            <span className="font-mono text-[9px] text-slate-500">#{idx+1}</span>
+                            {p.name} 
+                            {isWildcard && <span className="text-[8px] text-amber-400 uppercase font-black">W</span>}
+                          </span>
+                        );
+                      })}
+                      {getBracketsDistribution().mainDrawPlayers.length === 0 && (
+                        <span className="text-xs text-slate-505 italic">No players meet qualification criteria</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Flight Draw List */}
+                  <div className="bg-slate-950 p-4 rounded-xl border border-slate-800">
+                    <h4 className="text-sm font-bold text-indigo-400 mb-2 flex items-center justify-between">
+                      <span>Flight Cup ({getBracketsDistribution().flightDrawPlayers.length} Players)</span>
+                      <Award className="w-4 h-4 text-indigo-400" />
+                    </h4>
+                    <p className="text-xs text-slate-505 mb-3">Consolation tournament. Keeps the rest of the players in the tournament after group play.</p>
+                    
+                    <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto">
+                      {getBracketsDistribution().flightDrawPlayers.map((p, idx) => (
+                        <span key={p.id} className="text-[10px] font-semibold bg-indigo-955/20 border border-indigo-500/20 text-indigo-300 px-2 py-1 rounded flex items-center gap-1">
+                          <span className="font-mono text-[9px] text-slate-500">#{idx+1}</span>
+                          {p.name}
+                        </span>
+                      ))}
+                      {getBracketsDistribution().flightDrawPlayers.length === 0 && (
+                        <span className="text-xs text-slate-500 italic">No remaining players specified for Flight Draw.</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex gap-4">
+                <button
+                  onClick={() => setStep('round_robin')}
+                  className="flex-grow md:flex-grow-0 bg-slate-850 hover:bg-slate-700 text-slate-350 font-bold text-sm py-3 px-6 rounded-xl transition duration-150"
+                >
+                  Back to Section Play
+                </button>
+
+                <button
+                  onClick={proceedToKnockouts}
+                  disabled={findBoundaryTies().length > 0}
+                  className="flex-grow bg-gradient-to-r from-teal-500 to-emerald-400 hover:from-teal-400 hover:to-emerald-300 text-slate-950 disabled:opacity-50 disabled:cursor-not-allowed font-black text-sm py-3 px-8 rounded-xl transition duration-150 flex items-center justify-center gap-2 shadow-lg shadow-teal-500/10"
+                >
+                  <Trophy className="w-4 h-4 fill-slate-950" />
+                  CREATE DUAL SINGLE-ELIMINATION DRAW
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+
+        {/* ================= STEP 5: KNOCKOUTS PLAY ================= */}
+        {step === 'knockouts' && (
+          <div className="flex flex-col gap-6">
+            
+            {/* Tab navigation */}
+            <div className="flex flex-col md:flex-row items-center justify-between gap-4 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                <button
+                  onClick={() => setKoTab('main')}
+                  className={`flex items-center gap-2 text-xs font-black uppercase tracking-wider py-2 px-5 rounded-lg transition-all ${
+                    koTab === 'main' 
+                      ? 'bg-teal-500 text-slate-950 shadow-md' 
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Trophy className="w-3.5 h-3.5" />
+                  Main Championship Draw
+                </button>
+
+                <button
+                  onClick={() => setKoTab('flight')}
+                  className={`flex items-center gap-2 text-xs font-black uppercase tracking-wider py-2 px-5 rounded-lg transition-all ${
+                    koTab === 'flight' 
+                      ? 'bg-indigo-500 text-slate-950 shadow-md' 
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Award className="w-3.5 h-3.5" />
+                  Flight Cup Draw
+                </button>
+
+                <button
+                  onClick={() => setKoTab('standings')}
+                  className={`flex items-center gap-2 text-xs font-black uppercase tracking-wider py-2 px-5 rounded-lg transition-all ${
+                    koTab === 'standings' 
+                      ? 'bg-slate-855 text-slate-100 shadow-md' 
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  Group Standings Log
+                </button>
+              </div>
+
+              {/* Dynamic Enforced Progression Alert */}
+              <div className="text-xs text-slate-400 font-bold bg-slate-905 border border-slate-800 rounded-lg py-2 px-4 flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+                <span>Enforcing Strict Rounds: Next round table auto-assignments are locked!</span>
+              </div>
+            </div>
+
+            {/* Quick Live Table Monitor inside Knockout View */}
+            {koTab !== 'standings' && (
+              <div className="bg-slate-955/40 rounded-2xl border border-slate-800 p-4 shadow-inner">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3 flex items-center gap-1.5">
+                  <Grid className="w-4 h-4 text-teal-400" />
+                  Knockout Stage Table Allocations (Click occupied table to input scores)
+                </h3>
+                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3">
+                  {Array.from({ length: tableCount }).map((_, idx) => {
+                    const tableNum = idx + 1;
+                    
+                    let activeMatch = null;
+                    let isMain = false;
+                    const findActiveInBracket = (b, type) => {
+                      if (!b) return;
+                      b.rounds.forEach(round => {
+                        round.forEach(m => {
+                          if (m.status === 'active' && m.table === tableNum) {
+                            activeMatch = m;
+                            if (type === 'main') isMain = true;
+                          }
+                        });
+                      });
+                    };
+
+                    findActiveInBracket(mainBracket, 'main');
+                    if (!activeMatch) findActiveInBracket(flightBracket, 'flight');
+
+                    return (
+                      <button 
+                        key={tableNum} 
+                        onClick={() => handleTableClick(tableNum, activeMatch, 'ko')}
+                        disabled={!activeMatch}
+                        className={`p-2.5 rounded-xl border text-center transition flex flex-col justify-between h-20 w-full group relative overflow-hidden ${
+                          activeMatch 
+                            ? isMain 
+                              ? 'bg-teal-955/40 border-teal-500/50 hover:bg-teal-900/50 hover:border-teal-400 text-teal-300 cursor-pointer shadow-lg shadow-teal-500/5' 
+                              : 'bg-indigo-955/40 border-indigo-500/50 hover:bg-indigo-900/50 hover:border-indigo-400 text-indigo-300 cursor-pointer shadow-lg shadow-indigo-500/5'
+                            : 'bg-slate-900/60 border-slate-800/80 text-slate-655 cursor-not-allowed'
+                        }`}
+                      >
+                        {activeMatch && (
+                          <div className="absolute inset-0 bg-teal-505/5 opacity-0 group-hover:opacity-100 transition duration-150" />
+                        )}
+                        
+                        <div className="flex justify-between items-center w-full z-10">
+                          <span className="text-[10px] font-black uppercase tracking-wider block">Table {tableNum}</span>
+                          {activeMatch && (
+                            <span className={`text-[8px] px-1 py-0.2 rounded font-black transition ${
+                              isMain ? 'bg-teal-500/20 text-teal-400' : 'bg-indigo-500/20 text-indigo-400'
+                            }`}>
+                              {isMain ? 'MAIN' : 'FLIGHT'}
+                            </span>
+                          )}
+                        </div>
+
+                      {activeMatch ? (
+                        <div className="flex flex-col z-10 w-full">
+                          <span className="text-[11px] font-bold truncate text-slate-100">{activeMatch.player1.name}</span>
+                          <span className="text-[9px] text-slate-400 font-black uppercase tracking-widest my-0.5">vs</span>
+                          <span className="text-[11px] font-bold truncate text-slate-100">{activeMatch.player2.name}</span>
+                        </div>
+                      ) : (
+                        <span className="text-xs font-semibold italic my-auto text-slate-500 w-full text-center">Vacant</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            )}
+
+            {/* Render brackets or standings logs */}
+            {koTab === 'standings' ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {sections.map((_, secIdx) => {
+                  const standings = calculateSectionStandings(secIdx);
+                  return (
+                    <div key={secIdx} className="bg-slate-950/50 backdrop-blur-md rounded-2xl border border-slate-800 p-5 shadow-xl">
+                      <h4 className="font-black text-sm uppercase tracking-wide text-white border-b border-slate-800 pb-3 mb-3 flex justify-between items-center">
+                        <span>Section {secIdx + 1} Log</span>
+                        <span className="text-[10px] text-slate-505 font-medium font-sans">Final calculated values</span>
+                      </h4>
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="text-slate-505 border-b border-slate-800/60 font-black text-[10px]">
+                            <th className="py-2">Pos</th>
+                            <th className="py-2">Player</th>
+                            <th className="py-2 text-center">W</th>
+                            <th className="py-2 text-center">F+</th>
+                            <th className="py-2 text-center">Diff</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {standings.map((row, posIdx) => (
+                            <tr key={row.player.id} className="border-b border-slate-800/20 text-slate-350">
+                              <td className="py-2.5 font-bold">{posIdx + 1}</td>
+                              <td className="py-2.5 font-bold text-slate-200">{row.player.name}</td>
+                              <td className="py-2.5 text-center font-mono">{row.wins}</td>
+                              <td className="py-2.5 text-center font-mono">{row.framesWon}</td>
+                              <td className="py-2.5 text-center font-mono">{row.diff}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              /* RENDER KNOCKOUT VISUALIZER */
+              <div className="bg-slate-950/30 rounded-2xl border border-slate-800/80 p-6 overflow-x-auto min-h-[600px] flex flex-col justify-between">
+                
+                {/* Visual Lock Header Action Banner */}
+                <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-4 mb-6 flex flex-col sm:flex-row items-center justify-between gap-4">
+                  <div>
+                    <h4 className="text-sm font-black text-white flex items-center gap-1.5">
+                      <Settings className="w-4 h-4 text-teal-400" />
+                      Strict Round Progression Dashboard
+                    </h4>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      You are playing **Round {koTab === 'main' ? mainKoRound + 1 : flightKoRound + 1}** inside this bracket. All tables are restricted to matches of this active round.
+                    </p>
+                  </div>
+
+                  <button
+                    onClick={() => advanceBracketRound(koTab)}
+                    disabled={
+                      (koTab === 'main' ? mainBracket : flightBracket)?.rounds[koTab === 'main' ? mainKoRound : flightKoRound].some(m => m.status !== 'completed') ||
+                      (koTab === 'main' ? mainKoRound : flightKoRound) >= (koTab === 'main' ? mainBracket : flightBracket).rounds.length - 1
+                    }
+                    className="bg-teal-500 hover:bg-teal-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-955 font-black text-xs py-2.5 px-5 rounded-lg transition-all flex items-center gap-1.5 shrink-0"
+                  >
+                    <span>Enforce & Advance Round</span>
+                    <FastForward className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Visual Bracket Container */}
+                <div className="flex gap-8 md:gap-16 items-center min-w-[1000px] py-6">
+                  {((koTab === 'main' ? mainBracket : flightBracket)?.rounds || []).map((round, rIdx) => {
+                    const getRoundName = (roundList, index) => {
+                      const totalRounds = roundList.length;
+                      if (index === totalRounds - 1) return "Grand Finals";
+                      if (index === totalRounds - 2) return "Semi-Finals";
+                      if (index === totalRounds - 3) return "Quarter-Finals";
+                      return `Round of ${roundList[index].length * 2}`;
+                    };
+
+                    const isActiveKoRound = rIdx === (koTab === 'main' ? mainKoRound : flightKoRound);
+                    const isUpcomingLocked = rIdx > (koTab === 'main' ? mainKoRound : flightKoRound);
+
+                    return (
+                      <div key={rIdx} className={`flex flex-col gap-6 flex-1 transition duration-200 ${isUpcomingLocked ? 'opacity-40 pointer-events-none' : ''}`}>
+                        <div className="text-center border-b border-slate-800 pb-2 mb-2">
+                          <h4 className="text-xs font-black uppercase tracking-widest text-teal-400 flex items-center justify-center gap-1">
+                            {getRoundName((koTab === 'main' ? mainBracket : flightBracket).rounds, rIdx)}
+                            {isActiveKoRound && (
+                              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
+                            )}
+                          </h4>
+                          <span className="text-[9px] text-slate-505 font-bold uppercase tracking-wider block mt-0.5">
+                            {isActiveKoRound ? 'Active Playing Round' : isUpcomingLocked ? 'Locked Round' : 'Completed'}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-col justify-around gap-12 h-full my-auto">
+                          {round.map((match, mIdx) => {
+                            const isBye = (match.player1 && !match.player2) || (!match.player1 && match.player2);
+                            return (
+                              <div 
+                                key={match.id} 
+                                className={`relative flex flex-col gap-1 w-64 bg-slate-900 border rounded-xl p-3 shadow-md transition ${
+                                  isActiveKoRound ? 'border-slate-800 hover:border-slate-700' : 'border-slate-850 opacity-90'
+                                }`}
+                              >
+                                {match.status === 'active' && match.table && (
+                                  <span className="absolute -top-2 left-3 text-[8px] bg-teal-500 text-slate-950 font-black px-1.5 py-0.5 rounded uppercase tracking-wider shadow">
+                                    Table {match.table}
+                                  </span>
+                                )}
+
+                                {/* Competitor Slot 1 */}
+                                <div className={`flex items-center justify-between p-1.5 rounded-lg ${
+                                  match.winnerId === match.player1?.id 
+                                    ? 'bg-teal-950/20 text-teal-300 font-black' 
+                                    : 'text-slate-350'
+                                }`}>
+                                  <div className="flex items-center gap-1.5 truncate max-w-[150px]">
+                                    <span className="text-[9px] font-bold text-slate-550">
+                                      {match.player1 ? `S${match.player1.seed}` : 'BYE'}
+                                    </span>
+                                    <span className="text-xs font-bold truncate">
+                                      {match.player1 ? match.player1.name : 'Bye Option'}
+                                    </span>
+                                  </div>
+                                  
+                                  {match.player1 && match.player2 && match.status === 'completed' && (
+                                    <div className="flex items-center gap-1.5 font-mono text-xs font-black">
+                                      <span>{match.p1Score}</span>
+                                      {match.shootoutWinnerId === match.player1.id && (
+                                        <span className="text-[8px] bg-teal-500/10 text-teal-400 border border-teal-500/25 px-1 py-0.2 rounded font-black uppercase">
+                                          6R
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+
+                                <div className="border-t border-slate-800/60 my-0.5"></div>
+
+                                {/* Competitor Slot 2 */}
+                                <div className={`flex items-center justify-between p-1.5 rounded-lg ${
+                                  match.winnerId === match.player2?.id 
+                                    ? 'bg-teal-950/20 text-teal-300 font-black' 
+                                    : 'text-slate-350'
+                                }`}>
+                                  <div className="flex items-center gap-1.5 truncate max-w-[150px]">
+                                    <span className="text-[9px] font-bold text-slate-550">
+                                      {match.player2 ? `S${match.player2.seed}` : 'BYE'}
+                                    </span>
+                                    <span className="text-xs font-bold truncate">
+                                      {match.player2 ? match.player2.name : 'Bye Option'}
+                                    </span>
+                                  </div>
+
+                                  {match.player1 && match.player2 && match.status === 'completed' && (
+                                    <div className="flex items-center gap-1.5 font-mono text-xs font-black">
+                                      <span>{match.p2Score}</span>
+                                      {match.shootoutWinnerId === match.player2.id && (
+                                        <span className="text-[8px] bg-teal-500/10 text-teal-400 border border-teal-500/25 px-1 py-0.2 rounded font-black uppercase">
+                                          6R
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+
+                                {/* Quick Interactive Score Entry inside Bracket */}
+                                {match.player1 && match.player2 && isActiveKoRound && (
+                                  <div className="mt-2.5 pt-2 border-t border-slate-800/80 flex items-center justify-between">
+                                    {match.status === 'completed' ? (
+                                      <button
+                                        onClick={() => resetKoMatch(koTab, rIdx, mIdx)}
+                                        className="text-[9px] font-black text-rose-400 hover:text-rose-350 uppercase tracking-wide transition"
+                                      >
+                                        Edit Match
+                                      </button>
+                                    ) : (
+                                      <div className="w-full">
+                                        <ScoreEntryForm 
+                                          match={match}
+                                          bestOf={koTab === 'main' ? bestOfFramesMain : bestOfFramesFlight}
+                                          onSubmit={(s1, s2) => submitKoScore(koTab, rIdx, mIdx, s1, s2)}
+                                        />
+                                        <div className="mt-2 flex items-center justify-between">
+                                          <span className="text-[8px] text-slate-550 font-bold uppercase">Table:</span>
+                                          <select
+                                            value={match.table || ''}
+                                            onChange={(e) => manuallyAssignKoTable(koTab, rIdx, mIdx, e.target.value)}
+                                            className="bg-slate-950 border border-slate-800 text-[9px] font-bold text-slate-300 rounded px-1 py-0.5 focus:outline-none focus:border-teal-500"
+                                          >
+                                            <option value="">Vacant</option>
+                                            {Array.from({ length: tableCount }).map((_, idx) => (
+                                              <option key={idx + 1} value={idx + 1}>T {idx + 1}</option>
+                                            ))}
+                                          </select>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Champion Banner */}
+                {(() => {
+                  const bracket = koTab === 'main' ? mainBracket : flightBracket;
+                  if (!bracket) return null;
+                  const lastRound = bracket.rounds[bracket.rounds.length - 1];
+                  const finalMatch = lastRound ? lastRound[0] : null;
+                  const winner = finalMatch && finalMatch.status === 'completed' 
+                    ? (finalMatch.p1Score > finalMatch.p2Score ? finalMatch.player1 : finalMatch.player2)
+                    : null;
+
+                  if (winner) {
+                    return (
+                      <div className="mt-8 bg-gradient-to-r from-amber-500/10 via-amber-500/20 to-amber-500/10 border border-amber-500/30 rounded-2xl p-6 text-center max-w-xl mx-auto flex flex-col items-center gap-3">
+                        <Trophy className="w-12 h-12 text-amber-400 animate-bounce" />
+                        <div>
+                          <h3 className="text-amber-400 text-xs font-black uppercase tracking-widest">Tournament Champion</h3>
+                          <h2 className="text-2xl font-black text-white mt-1">{winner.name}</h2>
+                          <p className="text-xs text-slate-400 mt-0.5">Defeated opponent in the Grand Final</p>
+                        </div>
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
+
+              </div>
+            )}
+
+          </div>
+        )}
+
+      </main>
+
+      {/* --- TABLE CLICK SCORING MODAL --- */}
+      {scoringModal && (
+        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 w-full max-w-md shadow-2xl relative flex flex-col gap-4 animate-in fade-in zoom-in duration-150">
+            
+            {/* Modal Header */}
+            <div className="flex justify-between items-center border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Grid className="w-5 h-5 text-teal-400" />
+                <h3 className="text-base font-black text-white uppercase tracking-wider">
+                  Table {scoringModal.tableNum} Score Entry
+                </h3>
+              </div>
+              <button 
+                onClick={() => setScoringModal(null)}
+                className="text-slate-400 hover:text-slate-200 p-1 rounded-md hover:bg-slate-800 transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Match Information Banner */}
+            <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800/60 text-center flex flex-col gap-1">
+              <span className="text-[10px] font-black uppercase text-teal-500 tracking-wider">
+                {scoringModal.phase === 'rr' ? `Group Section Play (Round ${scoringModal.match.roundNumber})` : `Single Elimination Knockout`}
+              </span>
+              <div className="flex items-center justify-center gap-3 text-sm font-bold text-slate-300 mt-1">
+                <span>{scoringModal.match.player1.name}</span>
+                <span className="text-slate-500 text-xs lowercase">vs</span>
+                <span>{scoringModal.match.player2.name}</span>
+              </div>
+              <span className="text-[10px] text-slate-500 font-medium">
+                Best of {bestOfFramesSection} Frames • First to {Math.ceil(bestOfFramesSection / 2)} wins
+              </span>
+            </div>
+
+            {/* Scoring Inputs Form */}
+            <div className="py-2">
+              <ScoreEntryForm 
+                match={scoringModal.match}
+                bestOf={scoringModal.phase === 'rr' ? bestOfFramesSection : (scoringModal.bracketType === 'main' ? bestOfFramesMain : bestOfFramesFlight)}
+                onSubmit={(s1, s2) => {
+                  if (scoringModal.phase === 'rr') {
+                    submitRrScore(scoringModal.match.id, s1, s2);
+                  } else {
+                    submitKoScore(scoringModal.bracketType, scoringModal.roundIdx, scoringModal.matchIdx, s1, s2);
+                  }
+                }}
+                isLargeInput={true}
+              />
+            </div>
+
+            <div className="text-[10px] text-slate-505 italic text-center">
+              Submitting score immediately updates standings and frees Table {scoringModal.tableNum} for next games.
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --- KNOCKOUT STAGE 6-RED SHOOTOUT DECIDER OVERLAY (NEW) --- */}
+      {knockoutShootouts && (
+        <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-md z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-slate-900 border border-slate-850 rounded-2xl p-6 w-full max-w-md shadow-2xl relative flex flex-col gap-4 animate-in zoom-in duration-150">
+            <div className="flex items-start gap-3">
+              <div className="bg-teal-500/10 p-2 rounded-lg border border-teal-500/20 text-teal-400 shrink-0 mt-0.5">
+                <Trophy className="w-5 h-5 animate-bounce" />
+              </div>
+              <div>
+                <h3 className="font-extrabold text-sm text-white uppercase tracking-wider">6-Red Shootout Needed!</h3>
+                <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                  Single elimination knockout matches cannot end in draws. Resolve ties by clicking on the shootout winner below:
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-3 max-h-64 overflow-y-auto pr-1">
+              {knockoutShootouts.matches.map((match) => (
+                <div key={match.id} className="bg-slate-950 p-4 rounded-xl border border-slate-800 flex flex-col gap-3">
+                  <div className="flex justify-between items-center text-[10px] font-black uppercase text-teal-500 border-b border-slate-850 pb-1.5">
+                    <span>Tied score: {match.p1Score} - {match.p2Score}</span>
+                    <span className="text-amber-500">Decider Match</span>
+                  </div>
+                  
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      onClick={() => resolveKoShootout(match.id, match.player1.id)}
+                      className="flex-1 bg-slate-900 hover:bg-teal-950/20 hover:border-teal-500/50 text-xs font-bold py-2.5 px-3 rounded-lg border border-slate-800 text-slate-200 transition text-center truncate"
+                    >
+                      🏆 {match.player1.name}
+                    </button>
+                    <span className="text-[10px] font-bold text-slate-500">vs</span>
+                    <button
+                      onClick={() => resolveKoShootout(match.id, match.player2.id)}
+                      className="flex-1 bg-slate-900 hover:bg-teal-950/20 hover:border-teal-500/50 text-xs font-bold py-2.5 px-3 rounded-lg border border-slate-800 text-slate-200 transition text-center truncate"
+                    >
+                      🏆 {match.player2.name}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <button
+              onClick={() => setKnockoutShootouts(null)}
+              className="mt-2 w-full py-2 bg-slate-800 hover:bg-slate-750 text-slate-300 font-bold text-xs rounded-xl transition"
+            >
+              Cancel & Edit Frame Scores
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* --- CUSTOM ALERT / CONFIRM DIALOG OVERLAY --- */}
+      {dialog && (
+        <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-md z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border-2 border-slate-800 rounded-2xl p-6 w-full max-w-sm shadow-2xl relative flex flex-col gap-4 animate-in fade-in zoom-in duration-150">
+            <div className="flex items-start gap-3">
+              <div className="bg-amber-500/10 p-2 rounded-lg border border-amber-500/20 text-amber-400 shrink-0 mt-0.5">
+                <AlertCircle className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="font-extrabold text-sm text-white uppercase tracking-wider">System Message</h3>
+                <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">{dialog.message}</p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2.5 mt-2.5 border-t border-slate-800/80 pt-4">
+              {dialog.type === 'confirm' ? (
+                <>
+                  <button
+                    onClick={() => setDialog(null)}
+                    className="px-4 py-2 bg-slate-800 hover:bg-slate-750 text-slate-350 font-bold text-xs rounded-xl transition"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={() => {
+                      dialog.onConfirm();
+                      setDialog(null);
+                    }}
+                    className="px-4 py-2 bg-teal-500 hover:bg-teal-400 text-slate-950 font-black text-xs rounded-xl transition shadow-lg shadow-teal-500/10"
+                  >
+                    Confirm Action
+                  </button>
+                </>
+              ) : (
+                <button
+                  onClick={() => setDialog(null)}
+                  className="px-5 py-2 bg-teal-500 hover:bg-teal-400 text-slate-950 font-black text-xs rounded-xl transition w-full"
+                >
+                  OK
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --- FOOTER --- */}
+      <footer className="bg-slate-950 border-t border-slate-800 py-6 text-center text-xs text-slate-505">
+        <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <p>© 2026 Cue-Master Pro. Fully configurable Pool, Billiards & Snooker tournament manager software.</p>
+          <div className="flex gap-4">
+            <span className="hover:text-slate-300 cursor-pointer">Tournament Guide</span>
+            <span>•</span>
+            <span className="hover:text-slate-300 cursor-pointer">Privacy & Terms</span>
+          </div>
+        </div>
+      </footer>
+
+    </div>
+  );
+}
+
+// Sub-Component to handle score entries cleanly
+function ScoreEntryForm({ match, bestOf, onSubmit, isLargeInput = false }) {
+  const [p1Score, setP1Score] = useState('');
+  const [p2Score, setP2Score] = useState('');
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (p1Score === '' || p2Score === '') return;
+    onSubmit(p1Score, p2Score);
+  };
+
+  return (
+    <div className="flex flex-col items-center gap-4 w-full">
+      <form onSubmit={handleSubmit} className={`flex items-center justify-center ${isLargeInput ? 'gap-4 w-full' : 'gap-1'}`}>
+        <div className="flex flex-col items-center">
+          {isLargeInput && (
+            <span className="text-[10px] text-slate-400 font-bold uppercase mb-1.5 truncate max-w-[120px]">
+              {match.player1.name}
+            </span>
+          )}
+          <input
+            type="number"
+            min="0"
+            max="15"
+            placeholder="0"
+            value={p1Score}
+            onChange={(e) => setP1Score(e.target.value)}
+            className={`bg-slate-950 border border-slate-705 rounded text-center font-black text-slate-100 focus:outline-none focus:border-teal-400 ${
+              isLargeInput ? 'w-16 h-12 text-xl' : 'w-8 h-7 text-xs'
+            }`}
+          />
+        </div>
+
+        <span className={`text-slate-505 font-bold ${isLargeInput ? 'text-lg mt-4' : 'text-xs'}`}>-</span>
+
+        <div className="flex flex-col items-center">
+          {isLargeInput && (
+            <span className="text-[10px] text-slate-400 font-bold uppercase mb-1.5 truncate max-w-[120px]">
+              {match.player2.name}
+            </span>
+          )}
+          <input
+            type="number"
+            min="0"
+            max="15"
+            placeholder="0"
+            value={p2Score}
+            onChange={(e) => setP2Score(e.target.value)}
+            className={`bg-slate-950 border border-slate-700 rounded text-center font-black text-slate-100 focus:outline-none focus:border-teal-400 ${
+              isLargeInput ? 'w-16 h-12 text-xl' : 'w-8 h-7 text-xs'
+            }`}
+          />
+        </div>
+
+        <button
+          type="submit"
+          disabled={p1Score === '' || p2Score === ''}
+          className={`bg-teal-500 hover:bg-teal-400 disabled:bg-slate-800 disabled:text-slate-650 text-slate-950 rounded transition duration-150 flex items-center justify-center ${
+            isLargeInput ? 'w-12 h-12 mt-4 text-base' : 'p-1 ml-1.5'
+          }`}
+        >
+          <CheckCircle className={isLargeInput ? 'w-6 h-6' : 'w-4 h-4'} />
+        </button>
+      </form>
+    </div>
+  );
+}
